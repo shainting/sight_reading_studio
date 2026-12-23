@@ -10,6 +10,7 @@
 import {
   DURATION_UNITS,
   type DifficultyLevel,
+  type DifficultySpec,
   type DurationCode,
   type GeneratedScore,
   type HarmonyDegree,
@@ -33,6 +34,7 @@ import {
   getVocalPartMidiRange,
   HARMONY_CHORD_DEGREES,
   INSTRUMENTS,
+  IRREGULAR_GROUPING_OPTIONS,
   isChordTone,
   resolveKeySignature,
   resolveMode,
@@ -42,7 +44,7 @@ import {
 } from './musicTheory';
 import {
   generateMeasureRhythm,
-  getFullMeasureDuration,
+  getFullMeasureDurations,
   type RhythmToken,
 } from './rhythmPatterns';
 
@@ -61,11 +63,37 @@ interface MelodySlot {
  */
 function isStrongBeatPosition(
   timeSignature: TimeSignatureId,
-  startUnitInMeasure: number
+  startUnitInMeasure: number,
+  beatGrouping?: readonly number[]
 ): boolean {
   if (startUnitInMeasure === 0) return true;
+  if (beatGrouping && beatGrouping.length > 0) {
+    const unitPerBeat = TIME_SIGNATURES[timeSignature].mainBeatUnits;
+    let acc = 0;
+    for (const g of beatGrouping) {
+      if (startUnitInMeasure === acc) return true;
+      acc += g * unitPerBeat;
+    }
+    return false;
+  }
   if (timeSignature === '4/4' && startUnitInMeasure === 24) return true;
+  if (timeSignature === '5/4' && startUnitInMeasure === 36) return true;
+  if (timeSignature === '6/4' && startUnitInMeasure === 36) return true;
+  if (timeSignature === '4/2' && startUnitInMeasure === 48) return true;
+  if (timeSignature === '5/8' && startUnitInMeasure === 18) return true;
   if (timeSignature === '6/8' && startUnitInMeasure === 18) return true;
+  if (timeSignature === '7/8' && (startUnitInMeasure === 12 || startUnitInMeasure === 24)) {
+    return true;
+  }
+  if (timeSignature === '9/8' && (startUnitInMeasure === 18 || startUnitInMeasure === 36)) {
+    return true;
+  }
+  if (
+    timeSignature === '12/8' &&
+    (startUnitInMeasure === 18 || startUnitInMeasure === 36 || startUnitInMeasure === 54)
+  ) {
+    return true;
+  }
   return false;
 }
 
@@ -582,6 +610,164 @@ function buildBassChordVoicing(
 }
 
 /**
+ * 取得擴充拍號（5/4, 6/4, 2/2, 3/2, 4/2, 3/8, 5/8, 7/8, 9/8, 12/8）的鋼琴左手律動拍群
+ * 每個拍群皆為 12、18 或 24 units，保證總和精確等於 unitsPerMeasure。
+ */
+function getExtendedLeftHandBeatGroups(
+  timeSignature: TimeSignatureId,
+  beatGrouping?: readonly number[]
+): readonly (12 | 18 | 24)[] {
+  switch (timeSignature) {
+    case '5/4':
+      return beatGrouping?.[0] === 2 ? [24, 24, 12] : [24, 12, 24];
+    case '6/4':
+      return [24, 12, 24, 12];
+    case '2/2':
+      return [24, 24];
+    case '3/2':
+      return [24, 24, 24];
+    case '4/2':
+      return [24, 24, 24, 24];
+    case '3/8':
+      return [18];
+    case '5/8':
+      return (beatGrouping ?? [3, 2]).map((g) => (g === 3 ? 18 : 12));
+    case '7/8':
+      return (beatGrouping ?? [2, 2, 3]).map((g) => (g === 3 ? 18 : 12));
+    case '9/8':
+      return [18, 18, 18];
+    case '12/8':
+      return [18, 18, 18, 18];
+    default:
+      return [24];
+  }
+}
+
+/**
+ * 為單一左手律動拍群（12 / 18 / 24 units）填充對應難度織體的音符事件
+ */
+function pushExtendedLeftHandGroupEvents(
+  rawEvents: Array<{ duration: DurationCode; pitches: Pitch[] }>,
+  groupUnits: 12 | 18 | 24,
+  groupIndex: number,
+  style: DifficultySpec['pianoLeftHandStyle'],
+  voicing: {
+    root: Pitch;
+    fifth: Pitch;
+    openFifthPitches: Pitch[];
+    triad: Pitch[];
+  }
+): void {
+  const { root, fifth, openFifthPitches, triad } = voicing;
+  const low = triad[0];
+  const mid = triad[1] ?? root;
+  const high = triad[2] ?? fifth;
+  const upperPair = triad.length >= 3 ? [mid, high] : triad;
+  const groupPitch = groupIndex % 2 === 0 ? root : fifth;
+
+  if (style === 'half-root-fifth') {
+    if (groupUnits === 24) {
+      rawEvents.push({ duration: 'h', pitches: [groupPitch] });
+    } else if (groupUnits === 18) {
+      rawEvents.push({ duration: 'qd', pitches: [groupPitch] });
+    } else {
+      rawEvents.push({ duration: 'q', pitches: [groupPitch] });
+    }
+    return;
+  }
+
+  if (style === 'open-fifth') {
+    if (groupUnits === 24) {
+      rawEvents.push({ duration: 'h', pitches: openFifthPitches });
+    } else if (groupUnits === 18) {
+      rawEvents.push({ duration: 'qd', pitches: openFifthPitches });
+    } else {
+      rawEvents.push({ duration: 'q', pitches: openFifthPitches });
+    }
+    return;
+  }
+
+  if (style === 'block-chords') {
+    if (groupUnits === 24) {
+      rawEvents.push(
+        { duration: 'q', pitches: [low] },
+        { duration: 'q', pitches: triad }
+      );
+    } else if (groupUnits === 18) {
+      rawEvents.push({ duration: 'qd', pitches: triad });
+    } else {
+      rawEvents.push({ duration: 'q', pitches: triad });
+    }
+    return;
+  }
+
+  if (style === 'broken-triad') {
+    if (groupUnits === 24) {
+      rawEvents.push(
+        { duration: 'q', pitches: [low] },
+        { duration: 'q', pitches: [groupIndex % 2 === 0 ? mid : high] }
+      );
+    } else if (groupUnits === 18) {
+      rawEvents.push(
+        { duration: '8', pitches: [low] },
+        { duration: '8', pitches: [mid] },
+        { duration: '8', pitches: [high] }
+      );
+    } else {
+      rawEvents.push(
+        { duration: '8', pitches: [low] },
+        { duration: '8', pitches: [high] }
+      );
+    }
+    return;
+  }
+
+  if (style === 'virtuoso-accompaniment') {
+    if (groupUnits === 24) {
+      rawEvents.push(
+        { duration: '8', pitches: [low] },
+        { duration: '8', pitches: [mid] },
+        { duration: '8', pitches: [high] },
+        { duration: '8', pitches: upperPair }
+      );
+    } else if (groupUnits === 18) {
+      rawEvents.push(
+        { duration: '8', pitches: [low] },
+        { duration: '8', pitches: [mid] },
+        { duration: '8', pitches: upperPair }
+      );
+    } else {
+      rawEvents.push(
+        { duration: '8', pitches: [low] },
+        { duration: '8', pitches: triad }
+      );
+    }
+    return;
+  }
+
+  // alberti-arpeggio / mixed-accompaniment
+  if (groupUnits === 24) {
+    rawEvents.push(
+      { duration: '8', pitches: [low] },
+      { duration: '8', pitches: [high] },
+      { duration: '8', pitches: [mid] },
+      { duration: '8', pitches: [high] }
+    );
+  } else if (groupUnits === 18) {
+    rawEvents.push(
+      { duration: '8', pitches: [low] },
+      { duration: '8', pitches: [mid] },
+      { duration: '8', pitches: [high] }
+    );
+  } else {
+    rawEvents.push(
+      { duration: '8', pitches: [low] },
+      { duration: '8', pitches: [high] }
+    );
+  }
+}
+
+/**
  * 產生鋼琴左手單一小節伴奏事件序列（依 Level 1 ～ Level 8 織體演進）
  */
 function generatePianoLeftHandMeasure(params: {
@@ -589,6 +775,7 @@ function generatePianoLeftHandMeasure(params: {
   harmony: HarmonyDegree;
   isFinalMeasure: boolean;
   timeSignature: TimeSignatureId;
+  beatGrouping?: readonly number[];
   level: DifficultyLevel;
   bassScale: readonly Pitch[];
   anchorMidi: number;
@@ -600,6 +787,7 @@ function generatePianoLeftHandMeasure(params: {
     harmony,
     isFinalMeasure,
     timeSignature,
+    beatGrouping,
     level,
     bassScale,
     anchorMidi,
@@ -608,7 +796,7 @@ function generatePianoLeftHandMeasure(params: {
   } = params;
 
   const spec = DIFFICULTY_SPECS[level];
-  const fullDur = getFullMeasureDuration(timeSignature);
+  const fullDurs = getFullMeasureDurations(timeSignature, beatGrouping);
   const { root, fifth, triad } = buildBassChordVoicing(bassScale, harmony, anchorMidi);
   const openFifthPitches =
     fifth.midi !== root.midi ? [root, fifth].sort((a, b) => a.midi - b.midi) : [root];
@@ -618,12 +806,31 @@ function generatePianoLeftHandMeasure(params: {
   if (isFinalMeasure) {
     const finalPitches =
       level <= 2 ? [root] : level === 3 ? openFifthPitches : triad;
-    rawEvents.push({ duration: fullDur, pitches: finalPitches });
+    for (const dur of fullDurs) {
+      rawEvents.push({ duration: dur, pitches: finalPitches });
+    }
   } else {
     const style = spec.pianoLeftHandStyle;
+    const isCoreFour =
+      timeSignature === '4/4' ||
+      timeSignature === '3/4' ||
+      timeSignature === '2/4' ||
+      timeSignature === '6/8';
 
     if (style === 'whole-root') {
-      rawEvents.push({ duration: fullDur, pitches: [root] });
+      for (const dur of fullDurs) {
+        rawEvents.push({ duration: dur, pitches: [root] });
+      }
+    } else if (!isCoreFour) {
+      const groups = getExtendedLeftHandBeatGroups(timeSignature, beatGrouping);
+      groups.forEach((groupUnits, idx) => {
+        pushExtendedLeftHandGroupEvents(rawEvents, groupUnits, idx, style, {
+          root,
+          fifth,
+          openFifthPitches,
+          triad,
+        });
+      });
     } else if (style === 'half-root-fifth') {
       if (timeSignature === '4/4') {
         if (prng.chance(0.7)) {
@@ -945,6 +1152,8 @@ export function generateScore(config: ScoreConfig): GeneratedScore {
   const resolvedKey = resolveKeySignature(config.keySignature, prng);
   const resolvedMode = resolveMode(config.mode, prng);
   const vocalPart: VocalPartId = config.vocalPart ?? 'soprano';
+  const groupingChoices = IRREGULAR_GROUPING_OPTIONS[config.timeSignature];
+  const beatGrouping = groupingChoices ? prng.pick(groupingChoices) : undefined;
   const harmonyProgression = selectHarmonyProgression(
     config.measureCount,
     prng,
@@ -985,7 +1194,7 @@ export function generateScore(config: ScoreConfig): GeneratedScore {
     const tokens = generateMeasureRhythm(
       config.timeSignature,
       rhythmLevel,
-      { isFirstMeasure, isFinalMeasure, isCadenceHalfway },
+      { isFirstMeasure, isFinalMeasure, isCadenceHalfway, beatGrouping },
       prng
     );
     rhythmByMeasure.push(tokens);
@@ -1000,7 +1209,11 @@ export function generateScore(config: ScoreConfig): GeneratedScore {
         startUnitGlobal: measureStartGlobal + unitCursor,
         token,
         harmony: harmonyProgression[m],
-        isStrongBeat: isStrongBeatPosition(config.timeSignature, unitCursor),
+        isStrongBeat: isStrongBeatPosition(
+          config.timeSignature,
+          unitCursor,
+          beatGrouping
+        ),
       });
       unitCursor += token.durationUnits;
     });
@@ -1209,6 +1422,7 @@ export function generateScore(config: ScoreConfig): GeneratedScore {
         harmony,
         isFinalMeasure: m === config.measureCount - 1,
         timeSignature: config.timeSignature,
+        beatGrouping,
         level: config.level,
         bassScale: pianoBassScale,
         anchorMidi: bassAnchorMidi,
@@ -1245,6 +1459,7 @@ export function generateScore(config: ScoreConfig): GeneratedScore {
     isSatb: instrumentSpec.isSatb,
     beatsPerMeasure: tsSpec.beatsPerMeasure,
     beatValue: tsSpec.beatValue,
+    ...(beatGrouping ? { beatGrouping } : {}),
     unitsPerMeasure: tsSpec.unitsPerMeasure,
     totalUnits: config.measureCount * tsSpec.unitsPerMeasure,
     recommendedBpm: diffSpec.recommendedBpm,

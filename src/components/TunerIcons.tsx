@@ -71,6 +71,33 @@ export function MetronomeIcon({ className = 'h-4 w-4' }: IconProps) {
 }
 
 /**
+ * 二分音符向量圖示（供 2/2, 3/2, 4/2 速度標記使用，避免 Windows 字型缺字方框）
+ */
+export function HalfNoteIcon({ className = 'h-3.5 w-2.5' }: IconProps) {
+  return (
+    <svg
+      viewBox="0 0 12 20"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={1.8}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <ellipse
+        cx="4.8"
+        cy="15.2"
+        rx="3.3"
+        ry="2.3"
+        transform="rotate(-20 4.8 15.2)"
+      />
+      <path d="M7.8 14.5V2.2" />
+    </svg>
+  );
+}
+
+/**
  * 依據給起音模式渲染對應的專屬樂理圖示
  */
 export function TunerModeIcon({

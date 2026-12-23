@@ -80,7 +80,7 @@ function formatKeyChoiceLabel(item: KeyChoiceItem): string {
         : `${Math.abs(spec.fifths)}♭`;
 
   if (item.tonality === 'major') {
-    const majorName = item.key === 'Bb' ? 'B♭' : item.key === 'Eb' ? 'E♭' : item.key;
+    const majorName = item.key.replace('#', '♯').replace('b', '♭');
     return `${majorName} 大調（${sigHint}）`;
   }
   return `${spec.minorTonicLabel} 小調（${sigHint}）`;
@@ -89,7 +89,7 @@ function formatKeyChoiceLabel(item: KeyChoiceItem): string {
 function formatKeyChoiceShort(item: KeyChoiceItem): string {
   const spec = KEY_SIGNATURES[item.key];
   if (item.tonality === 'major') {
-    const majorName = item.key === 'Bb' ? 'B♭' : item.key === 'Eb' ? 'E♭' : item.key;
+    const majorName = item.key.replace('#', '♯').replace('b', '♭');
     return `${majorName} 大調`;
   }
   return `${spec.minorTonicLabel} 小調`;
@@ -200,29 +200,13 @@ export function ConfigWizard() {
   })();
 
   const randomKeyLabelByTab: Record<KeyFilterTab, string> = {
-    suggested: '隨機建議調號',
-    all: '隨機全部調號',
-    major: '隨機大調',
-    minor: '隨機小調',
+    suggested: `隨機建議調號（${getSuggestedKeyChoices(config.level).length} 個）`,
+    all: `隨機全部調號（${ALL_KEY_CHOICES.length} 個）`,
+    major: `隨機大調（${ALL_MAJOR_KEY_CHOICES.length} 個）`,
+    minor: `隨機小調（${ALL_MINOR_KEY_CHOICES.length} 個）`,
   };
 
-  // 計算 2 欄表格是否需補 1 格灰底空位維持對稱
-  const renderKeyGridItems = () => {
-    const items: Array<
-      | { kind: 'random'; scope: KeyFilterTab; label: string }
-      | { kind: 'choice'; item: KeyChoiceItem }
-    > = [
-      {
-        kind: 'random',
-        scope: keyFilterTab,
-        label: randomKeyLabelByTab[keyFilterTab],
-      },
-      ...visibleKeyChoices.map((item) => ({ kind: 'choice' as const, item })),
-    ];
-    return items;
-  };
-
-  const keyGridItems = renderKeyGridItems();
+  const trailingEmptyKeyCells = (3 - (visibleKeyChoices.length % 3)) % 3;
 
   return (
     <div className="flex min-h-screen flex-col bg-slate-50/90">
@@ -751,38 +735,38 @@ export function ConfigWizard() {
               </div>
             </div>
 
-            {/* 2 欄白底格線選項表 */}
+            {/* 隨機拍號橫列 ＋ 3 欄白底格線 14 種拍號選項表 */}
             <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-              <div className="grid grid-cols-1 divide-y divide-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y">
-                {/* 隨機拍號 */}
-                <button
-                  type="button"
-                  data-testid="time-opt-random"
-                  onClick={() => {
-                    selectRandomTimeSig();
-                    if (!timeSigMultiSelect) {
-                      setWizardStep('key');
-                    }
-                  }}
-                  className={`flex items-center justify-between px-5 py-4 text-left transition-colors hover:bg-indigo-50/60 ${
-                    timeSigRandom ? 'bg-indigo-50/40' : 'bg-white'
+              {/* 隨機拍號（滿寬首列） */}
+              <button
+                type="button"
+                data-testid="time-opt-random"
+                onClick={() => {
+                  selectRandomTimeSig();
+                  if (!timeSigMultiSelect) {
+                    setWizardStep('key');
+                  }
+                }}
+                className={`flex w-full items-center justify-between border-b border-slate-200 px-5 py-3.5 text-left transition-colors hover:bg-indigo-50/60 ${
+                  timeSigRandom ? 'bg-indigo-50/40' : 'bg-white'
+                }`}
+              >
+                <span
+                  className={`text-sm font-bold ${
+                    timeSigRandom ? 'text-indigo-600' : 'text-slate-800'
                   }`}
                 >
-                  <span
-                    className={`text-sm font-bold ${
-                      timeSigRandom ? 'text-indigo-600' : 'text-slate-800'
-                    }`}
-                  >
-                    隨機拍號
-                  </span>
-                  {timeSigRandom ? (
-                    <Check className="h-4 w-4 text-indigo-600" />
-                  ) : timeSigMultiSelect ? (
-                    <span className="h-1.5 w-1.5 rounded-full bg-slate-200" />
-                  ) : null}
-                </button>
+                  隨機拍號（全部 {TIME_SIGNATURE_IDS.length} 種）
+                </span>
+                {timeSigRandom ? (
+                  <Check className="h-4 w-4 text-indigo-600" />
+                ) : timeSigMultiSelect ? (
+                  <span className="h-1.5 w-1.5 rounded-full bg-slate-200" />
+                ) : null}
+              </button>
 
-                {/* 4/4, 3/4, 2/4, 6/8 */}
+              {/* 14 種拍號 3 欄格線（2/4, 3/4, 4/4 / 5/4, 6/4, 2/2 / 3/2, 4/2, 3/8 / 5/8, 6/8, 7/8 / 9/8, 12/8） */}
+              <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 sm:grid-cols-3">
                 {TIME_SIGNATURE_IDS.map((ts) => {
                   const selected = !timeSigRandom && selectedTimeSigs.includes(ts);
                   return (
@@ -796,7 +780,7 @@ export function ConfigWizard() {
                           setWizardStep('key');
                         }
                       }}
-                      className={`flex items-center justify-between px-5 py-4 text-left transition-colors hover:bg-indigo-50/60 ${
+                      className={`flex items-center justify-between px-5 py-3.5 text-left transition-colors hover:bg-indigo-50/60 ${
                         selected ? 'bg-indigo-50/40' : 'bg-white'
                       }`}
                     >
@@ -816,7 +800,7 @@ export function ConfigWizard() {
                   );
                 })}
 
-                {/* 補齊奇數尾格維持 2 欄對稱 */}
+                {/* 補齊 3 欄第 15 尾格維持視覺對稱 */}
                 <div className="hidden bg-slate-200/70 sm:block" />
               </div>
             </div>
@@ -836,7 +820,7 @@ export function ConfigWizard() {
 
         {/* ==================== 步驟 4：調號選擇（Suggested / All / Major / Minor + Multi-Select） ==================== */}
         {wizardStep === 'key' && (
-          <div className="mx-auto flex w-full max-w-xl flex-col">
+          <div className="mx-auto flex w-full max-w-2xl flex-col">
             <div className="mb-5 flex items-center gap-2.5">
               <span className="font-serif text-base font-bold text-slate-500">♯♭</span>
               <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
@@ -945,66 +929,62 @@ export function ConfigWizard() {
               </div>
             )}
 
-            {/* 2 欄白底格線調號清單 */}
+            {/* 隨機調號橫列 ＋ 3 欄白底格線調號清單（完整 30 個大小調） */}
             <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-              <div className="grid grid-cols-1 divide-y divide-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y">
-                {keyGridItems.map((entry) => {
-                  if (entry.kind === 'random') {
-                    const active = keyRandomScope === entry.scope;
-                    return (
-                      <button
-                        key={`random-${entry.scope}`}
-                        type="button"
-                        data-testid={`key-opt-random-${entry.scope}`}
-                        onClick={() => {
-                          selectRandomKeyScope(entry.scope);
-                          if (!keyMultiSelect) {
-                            setWizardStep('mode');
-                          }
-                        }}
-                        className={`flex items-center justify-between px-5 py-3.5 text-left transition-colors hover:bg-indigo-50/60 ${
-                          active ? 'bg-indigo-50/40' : 'bg-white'
-                        }`}
-                      >
-                        <span
-                          className={`text-sm font-bold ${
-                            active ? 'text-indigo-600' : 'text-slate-800'
-                          }`}
-                        >
-                          {entry.label}
-                        </span>
-                        {active ? (
-                          <Check className="h-4 w-4 shrink-0 text-indigo-600" />
-                        ) : keyMultiSelect ? (
-                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-200" />
-                        ) : null}
-                      </button>
-                    );
+              {/* 隨機調號（滿寬首列） */}
+              <button
+                type="button"
+                data-testid={`key-opt-random-${keyFilterTab}`}
+                onClick={() => {
+                  selectRandomKeyScope(keyFilterTab);
+                  if (!keyMultiSelect) {
+                    setWizardStep('mode');
                   }
+                }}
+                className={`flex w-full items-center justify-between border-b border-slate-200 px-5 py-3.5 text-left transition-colors hover:bg-indigo-50/60 ${
+                  keyRandomScope === keyFilterTab ? 'bg-indigo-50/40' : 'bg-white'
+                }`}
+              >
+                <span
+                  className={`text-sm font-bold ${
+                    keyRandomScope === keyFilterTab ? 'text-indigo-600' : 'text-slate-800'
+                  }`}
+                >
+                  {randomKeyLabelByTab[keyFilterTab]}
+                </span>
+                {keyRandomScope === keyFilterTab ? (
+                  <Check className="h-4 w-4 shrink-0 text-indigo-600" />
+                ) : keyMultiSelect ? (
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-slate-200" />
+                ) : null}
+              </button>
 
+              {/* 3 欄格線調性清單 */}
+              <div className="grid grid-cols-2 divide-x divide-y divide-slate-200 sm:grid-cols-3">
+                {visibleKeyChoices.map((item) => {
                   const selected =
-                    keyRandomScope === null && selectedKeyIds.includes(entry.item.id);
+                    keyRandomScope === null && selectedKeyIds.includes(item.id);
                   return (
                     <button
-                      key={entry.item.id}
+                      key={item.id}
                       type="button"
-                      data-testid={`key-opt-${entry.item.id}`}
+                      data-testid={`key-opt-${item.id}`}
                       onClick={() => {
-                        toggleKeyChoice(entry.item.id);
+                        toggleKeyChoice(item.id);
                         if (!keyMultiSelect) {
                           setWizardStep('mode');
                         }
                       }}
-                      className={`flex items-center justify-between px-5 py-3.5 text-left transition-colors hover:bg-indigo-50/60 ${
+                      className={`flex items-center justify-between px-4 py-3 text-left transition-colors hover:bg-indigo-50/60 ${
                         selected ? 'bg-indigo-50/40' : 'bg-white'
                       }`}
                     >
                       <span
-                        className={`text-sm font-semibold ${
+                        className={`text-xs font-semibold sm:text-sm ${
                           selected ? 'font-bold text-indigo-600' : 'text-slate-800'
                         }`}
                       >
-                        {formatKeyChoiceLabel(entry.item)}
+                        {formatKeyChoiceLabel(item)}
                       </span>
                       {selected ? (
                         <Check className="h-4 w-4 shrink-0 text-indigo-600" />
@@ -1015,9 +995,12 @@ export function ConfigWizard() {
                   );
                 })}
 
-                {keyGridItems.length % 2 === 1 && (
-                  <div className="hidden bg-slate-200/70 sm:block" />
-                )}
+                {Array.from({ length: trailingEmptyKeyCells }).map((_, idx) => (
+                  <div
+                    key={`empty-key-cell-${idx}`}
+                    className="hidden bg-slate-200/70 sm:block"
+                  />
+                ))}
               </div>
             </div>
 

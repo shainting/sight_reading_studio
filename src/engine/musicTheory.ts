@@ -85,22 +85,39 @@ export interface KeySignatureSpec {
 function parseRawScale(rawNotes: readonly string[]): ScaleNoteDef[] {
   return rawNotes.map((raw) => {
     const step = raw[0] as NoteStep;
-    const acc = raw.length > 1 ? (raw[1] as '#' | 'b') : null;
+    const accStr = raw.slice(1);
+    const acc: AccidentalType =
+      accStr === '##' ? '##' : accStr === '#' ? '#' : accStr === 'b' ? 'b' : null;
     return { step, accidental: acc };
   });
+}
+
+function accidentalToSemitoneOffset(acc: AccidentalType): number {
+  if (acc === '##') return 2;
+  if (acc === '#') return 1;
+  if (acc === 'b') return -1;
+  return 0;
+}
+
+/** 跨平台安全顯示升降記號（重升記號以 × 顯示避免 Windows 字型缺字方框） */
+export function formatAccidentalGlyph(acc: AccidentalType): string {
+  if (acc === '##') return '×';
+  if (acc === '#') return '♯';
+  if (acc === 'b') return '♭';
+  return '';
 }
 
 function toPitchClassSet(scale: readonly ScaleNoteDef[]): ReadonlySet<number> {
   return new Set<number>(
     scale.map((n) => {
-      const offset = n.accidental === '#' ? 1 : n.accidental === 'b' ? -1 : 0;
+      const offset = accidentalToSemitoneOffset(n.accidental);
       return (STEP_SEMITONE[n.step] + offset + 12) % 12;
     })
   );
 }
 
 /**
- * 將單一自然音階音升高半音（用於推導和聲小調導音：b → null，null → #）
+ * 將單一自然音階音升高半音（用於推導和聲小調導音：b → null，null → #，# → ##）
  */
 function raiseHalfStep(def: ScaleNoteDef): ScaleNoteDef {
   if (def.accidental === 'b') {
@@ -109,8 +126,7 @@ function raiseHalfStep(def: ScaleNoteDef): ScaleNoteDef {
   if (def.accidental === null) {
     return { step: def.step, accidental: '#' };
   }
-  // 0～3 升降調號下第 7 音皆為降記號或自然音，不會產生重升記號
-  return { step: def.step, accidental: '#' };
+  return { step: def.step, accidental: '##' };
 }
 
 function buildKeySpec(
@@ -145,7 +161,7 @@ function buildKeySpec(
   };
 }
 
-/** 系統支援之 7 個調號基底（0 ～ 3 個升降記號） */
+/** 系統支援之完整五度圈 15 個調號基底（0 ～ 7 個升降記號，涵蓋全部 30 個大小調） */
 export const KEY_SIGNATURE_IDS: readonly KeySignatureId[] = [
   'C',
   'G',
@@ -154,6 +170,14 @@ export const KEY_SIGNATURE_IDS: readonly KeySignatureId[] = [
   'Bb',
   'A',
   'Eb',
+  'E',
+  'Ab',
+  'B',
+  'Db',
+  'F#',
+  'Gb',
+  'C#',
+  'Cb',
 ] as const;
 
 export const KEY_SIGNATURES: Record<KeySignatureId, KeySignatureSpec> = {
@@ -164,6 +188,14 @@ export const KEY_SIGNATURES: Record<KeySignatureId, KeySignatureSpec> = {
   Bb: buildKeySpec('Bb', 'B♭ 大調 (2♭)', 'G', -2, ['Bb', 'C', 'D', 'Eb', 'F', 'G', 'A']),
   A: buildKeySpec('A', 'A 大調 (3♯)', 'F♯', 3, ['A', 'B', 'C#', 'D', 'E', 'F#', 'G#']),
   Eb: buildKeySpec('Eb', 'E♭ 大調 (3♭)', 'C', -3, ['Eb', 'F', 'G', 'Ab', 'Bb', 'C', 'D']),
+  E: buildKeySpec('E', 'E 大調 (4♯)', 'C♯', 4, ['E', 'F#', 'G#', 'A', 'B', 'C#', 'D#']),
+  Ab: buildKeySpec('Ab', 'A♭ 大調 (4♭)', 'F', -4, ['Ab', 'Bb', 'C', 'Db', 'Eb', 'F', 'G']),
+  B: buildKeySpec('B', 'B 大調 (5♯)', 'G♯', 5, ['B', 'C#', 'D#', 'E', 'F#', 'G#', 'A#']),
+  Db: buildKeySpec('Db', 'D♭ 大調 (5♭)', 'B♭', -5, ['Db', 'Eb', 'F', 'Gb', 'Ab', 'Bb', 'C']),
+  'F#': buildKeySpec('F#', 'F♯ 大調 (6♯)', 'D♯', 6, ['F#', 'G#', 'A#', 'B', 'C#', 'D#', 'E#']),
+  Gb: buildKeySpec('Gb', 'G♭ 大調 (6♭)', 'E♭', -6, ['Gb', 'Ab', 'Bb', 'Cb', 'Db', 'Eb', 'F']),
+  'C#': buildKeySpec('C#', 'C♯ 大調 (7♯)', 'A♯', 7, ['C#', 'D#', 'E#', 'F#', 'G#', 'A#', 'B#']),
+  Cb: buildKeySpec('Cb', 'C♭ 大調 (7♭)', 'A♭', -7, ['Cb', 'Db', 'Eb', 'Fb', 'Gb', 'Ab', 'Bb']),
 };
 
 /** 調式規格定義 */
@@ -221,14 +253,14 @@ export function getTonalityLabel(keyId: KeySignatureId, mode: ModeId): string {
 }
 
 /**
- * 取得調號卡片上顯示的簡短調名（大調顯示 C / Bb，小調顯示 Am / Gm / F#m）
+ * 取得調號卡片上顯示的簡短調名（大調顯示 C / B♭ / F♯，小調顯示 Am / Gm / F♯m）
  */
 export function getShortKeyButtonLabel(
   keyId: KeySignatureId,
   mode: ModeSelection
 ): string {
   if (mode === 'major' || mode === 'random') {
-    return keyId === 'Bb' ? 'B♭' : keyId === 'Eb' ? 'E♭' : keyId;
+    return keyId.replace('#', '♯').replace('b', '♭');
   }
   return `${KEY_SIGNATURES[keyId].minorTonicLabel}m`;
 }
@@ -262,26 +294,46 @@ export interface TimeSignatureSpec {
   beatsPerMeasure: number;
   beatValue: number;
   unitsPerMeasure: number;
+  /** 是否為八分音符基底之複拍子（6/8, 9/8, 12/8，支援細分節拍器拍點切換） */
   isCompound: boolean;
+  /** 是否為八分音符基底之不規則拍號（5/8, 7/8：♩=BPM 速度基準、依 beatGrouping 敲不等長大拍、支援細分切換與 2 小節預備拍） */
+  isIrregularEighth: boolean;
+  /** 速度（BPM）換算基準音符所佔的內部時值單位（♩=12, 𝅗𝅥=24, ♩.=18, ♪=6）；7/8 與 5/8 比照 SRF 採 ♩=12 */
+  tempoBeatUnits: number;
+  /** 規律拍號單一大拍所佔的內部時值單位（不規則八分拍號請改用 getMainBeatUnitsInMeasure 取得不等長大拍起點） */
+  mainBeatUnits: number;
   metronomeClicksPerMeasure: number;
   accentClickIndices: readonly number[];
 }
 
 export const TIME_SIGNATURE_IDS: readonly TimeSignatureId[] = [
-  '4/4',
-  '3/4',
   '2/4',
+  '3/4',
+  '4/4',
+  '5/4',
+  '6/4',
+  '2/2',
+  '3/2',
+  '4/2',
+  '3/8',
+  '5/8',
   '6/8',
+  '7/8',
+  '9/8',
+  '12/8',
 ] as const;
 
 export const TIME_SIGNATURES: Record<TimeSignatureId, TimeSignatureSpec> = {
-  '4/4': {
-    id: '4/4',
-    beatsPerMeasure: 4,
+  '2/4': {
+    id: '2/4',
+    beatsPerMeasure: 2,
     beatValue: 4,
-    unitsPerMeasure: 48,
+    unitsPerMeasure: 24,
     isCompound: false,
-    metronomeClicksPerMeasure: 4,
+    isIrregularEighth: false,
+    tempoBeatUnits: 12,
+    mainBeatUnits: 12,
+    metronomeClicksPerMeasure: 2,
     accentClickIndices: [0],
   },
   '3/4': {
@@ -290,17 +342,107 @@ export const TIME_SIGNATURES: Record<TimeSignatureId, TimeSignatureSpec> = {
     beatValue: 4,
     unitsPerMeasure: 36,
     isCompound: false,
+    isIrregularEighth: false,
+    tempoBeatUnits: 12,
+    mainBeatUnits: 12,
     metronomeClicksPerMeasure: 3,
     accentClickIndices: [0],
   },
-  '2/4': {
-    id: '2/4',
-    beatsPerMeasure: 2,
+  '4/4': {
+    id: '4/4',
+    beatsPerMeasure: 4,
     beatValue: 4,
-    unitsPerMeasure: 24,
+    unitsPerMeasure: 48,
     isCompound: false,
+    isIrregularEighth: false,
+    tempoBeatUnits: 12,
+    mainBeatUnits: 12,
+    metronomeClicksPerMeasure: 4,
+    accentClickIndices: [0],
+  },
+  '5/4': {
+    id: '5/4',
+    beatsPerMeasure: 5,
+    beatValue: 4,
+    unitsPerMeasure: 60,
+    isCompound: false,
+    isIrregularEighth: false,
+    tempoBeatUnits: 12,
+    mainBeatUnits: 12,
+    metronomeClicksPerMeasure: 5,
+    accentClickIndices: [0, 3],
+  },
+  '6/4': {
+    id: '6/4',
+    beatsPerMeasure: 6,
+    beatValue: 4,
+    unitsPerMeasure: 72,
+    isCompound: false,
+    isIrregularEighth: false,
+    tempoBeatUnits: 12,
+    mainBeatUnits: 12,
+    metronomeClicksPerMeasure: 6,
+    accentClickIndices: [0, 3],
+  },
+  '2/2': {
+    id: '2/2',
+    beatsPerMeasure: 2,
+    beatValue: 2,
+    unitsPerMeasure: 48,
+    isCompound: false,
+    isIrregularEighth: false,
+    tempoBeatUnits: 24,
+    mainBeatUnits: 24,
     metronomeClicksPerMeasure: 2,
     accentClickIndices: [0],
+  },
+  '3/2': {
+    id: '3/2',
+    beatsPerMeasure: 3,
+    beatValue: 2,
+    unitsPerMeasure: 72,
+    isCompound: false,
+    isIrregularEighth: false,
+    tempoBeatUnits: 24,
+    mainBeatUnits: 24,
+    metronomeClicksPerMeasure: 3,
+    accentClickIndices: [0],
+  },
+  '4/2': {
+    id: '4/2',
+    beatsPerMeasure: 4,
+    beatValue: 2,
+    unitsPerMeasure: 96,
+    isCompound: false,
+    isIrregularEighth: false,
+    tempoBeatUnits: 24,
+    mainBeatUnits: 24,
+    metronomeClicksPerMeasure: 4,
+    accentClickIndices: [0, 2],
+  },
+  '3/8': {
+    id: '3/8',
+    beatsPerMeasure: 3,
+    beatValue: 8,
+    unitsPerMeasure: 18,
+    isCompound: false,
+    isIrregularEighth: false,
+    tempoBeatUnits: 6,
+    mainBeatUnits: 6,
+    metronomeClicksPerMeasure: 3,
+    accentClickIndices: [0],
+  },
+  '5/8': {
+    id: '5/8',
+    beatsPerMeasure: 5,
+    beatValue: 8,
+    unitsPerMeasure: 30,
+    isCompound: false,
+    isIrregularEighth: true,
+    tempoBeatUnits: 12,
+    mainBeatUnits: 6,
+    metronomeClicksPerMeasure: 5,
+    accentClickIndices: [0, 3],
   },
   '6/8': {
     id: '6/8',
@@ -308,10 +450,232 @@ export const TIME_SIGNATURES: Record<TimeSignatureId, TimeSignatureSpec> = {
     beatValue: 8,
     unitsPerMeasure: 36,
     isCompound: true,
+    isIrregularEighth: false,
+    tempoBeatUnits: 18,
+    mainBeatUnits: 18,
     metronomeClicksPerMeasure: 6,
     accentClickIndices: [0, 3],
   },
+  '7/8': {
+    id: '7/8',
+    beatsPerMeasure: 7,
+    beatValue: 8,
+    unitsPerMeasure: 42,
+    isCompound: false,
+    isIrregularEighth: true,
+    tempoBeatUnits: 12,
+    mainBeatUnits: 6,
+    metronomeClicksPerMeasure: 7,
+    accentClickIndices: [0, 2, 4],
+  },
+  '9/8': {
+    id: '9/8',
+    beatsPerMeasure: 9,
+    beatValue: 8,
+    unitsPerMeasure: 54,
+    isCompound: true,
+    isIrregularEighth: false,
+    tempoBeatUnits: 18,
+    mainBeatUnits: 18,
+    metronomeClicksPerMeasure: 9,
+    accentClickIndices: [0, 3, 6],
+  },
+  '12/8': {
+    id: '12/8',
+    beatsPerMeasure: 12,
+    beatValue: 8,
+    unitsPerMeasure: 72,
+    isCompound: true,
+    isIrregularEighth: false,
+    tempoBeatUnits: 18,
+    mainBeatUnits: 18,
+    metronomeClicksPerMeasure: 12,
+    accentClickIndices: [0, 3, 6, 9],
+  },
 };
+
+/** 不規則拍號（5 拍與 7 拍）支援的拍群切分選項 */
+export const IRREGULAR_GROUPING_OPTIONS: Partial<
+  Record<TimeSignatureId, readonly (readonly number[])[]>
+> = {
+  '5/4': [
+    [2, 3],
+    [3, 2],
+  ],
+  '5/8': [
+    [2, 3],
+    [3, 2],
+  ],
+  '7/8': [
+    [2, 2, 3],
+    [2, 3, 2],
+    [3, 2, 2],
+  ],
+};
+
+/** 依不規則拍群分組計算各重音拍索引（例：[2, 3] → [0, 2]；[2, 3, 2] → [0, 2, 5]） */
+export function getGroupingAccentIndices(
+  grouping: readonly number[]
+): number[] {
+  const indices: number[] = [];
+  let acc = 0;
+  for (const g of grouping) {
+    indices.push(acc);
+    acc += g;
+  }
+  return indices;
+}
+
+/** 格式化不規則拍群顯示文字（例：[2, 3] → '2+3'；[2, 3, 2] → '2+3+2'） */
+export function formatBeatGrouping(grouping: readonly number[]): string {
+  return grouping.join('+');
+}
+
+/** 實際生效之每小節節拍器敲擊次數、位置與底層脈動格資訊 */
+export interface EffectiveMetronomePattern {
+  /** 每小節實際發出聲響的次數（供預備拍拍點燈與進度顯示使用） */
+  clicksPerMeasure: number;
+  /** 每一響在小節內的起始 unit 位置（長度 === clicksPerMeasure；支援不等長大拍如 7/8 的 [0, 18, 30]） */
+  clickUnitsInMeasure: readonly number[];
+  /** 在 0 .. clicksPerMeasure - 1 中屬於重音（強拍）的索引 */
+  accentClickIndices: readonly number[];
+  /** 底層均勻脈動格數（獨立節拍器 Tone.Clock 驅動格數；5/8 恆為 5、7/8 恆為 7） */
+  gridStepsPerMeasure: number;
+  /** 底層脈動格中會發聲的格索引（0 .. gridStepsPerMeasure - 1） */
+  activeGridSteps: readonly number[];
+  /** 底層脈動格中為重音（C6）的格索引 */
+  accentGridSteps: readonly number[];
+}
+
+/** 判斷拍號是否支援「細分節拍器拍點」開關（複拍子 6/8, 9/8, 12/8 與不規則八分拍號 5/8, 7/8） */
+export function supportsMetronomeSubdivision(
+  timeSignature: TimeSignatureId
+): boolean {
+  const tsSpec = TIME_SIGNATURES[timeSignature];
+  return tsSpec.isCompound || tsSpec.isIrregularEighth;
+}
+
+/**
+ * 取得單一小節內所有大拍拍點的起始 unit 陣列（供每拍定格游標與大拍錨點使用）
+ * - 5/8 與 7/8：依 beatGrouping 拍群起點切分（例：7/8 之 3+2+2 → [0, 18, 30]；5/8 之 2+3 → [0, 12]）
+ * - 其餘拍號：依 mainBeatUnits 均勻切分（例：4/4 → [0, 12, 24, 36]；6/8 → [0, 18]）
+ */
+export function getMainBeatUnitsInMeasure(
+  timeSignature: TimeSignatureId,
+  beatGrouping?: readonly number[]
+): number[] {
+  const tsSpec = TIME_SIGNATURES[timeSignature];
+  if (tsSpec.isIrregularEighth) {
+    const fallback = timeSignature === '5/8' ? [3, 2] : [2, 2, 3];
+    const grouping =
+      beatGrouping && beatGrouping.length > 0 ? beatGrouping : fallback;
+    const eighthUnits = 6;
+    return getGroupingAccentIndices(grouping).map((idx) => idx * eighthUnits);
+  }
+  const units: number[] = [];
+  for (let u = 0; u < tsSpec.unitsPerMeasure; u += tsSpec.mainBeatUnits) {
+    units.push(u);
+  }
+  return units;
+}
+
+/**
+ * 取得指定拍號在啟用預備拍時應給予的小節數：
+ * - 僅有兩大拍的拍號（2/4、2/2、6/8）與不規則八分拍號（5/8、7/8）給予 2 小節預備拍，以利建立穩定速度與不等長律動感
+ * - 其餘拍號維持 1 小節預備拍
+ */
+export function getCountInMeasures(timeSignature: TimeSignatureId): number {
+  const tsSpec = TIME_SIGNATURES[timeSignature];
+  if (tsSpec.isIrregularEighth) {
+    return 2;
+  }
+  const mainBeatsPerMeasure = Math.max(
+    1,
+    Math.round(tsSpec.unitsPerMeasure / tsSpec.mainBeatUnits)
+  );
+  return mainBeatsPerMeasure <= 2 ? 2 : 1;
+}
+
+/**
+ * 依據拍號、「細分節拍器拍點」設定與不規則拍群分組，計算每小節實際敲擊位置、重音與獨立節拍器脈動格
+ * - 單拍子（4/4, 3/4, 2/4, 5/4 等）：維持每拍一響（5/4 若有 beatGrouping 則依其起點標示重音）
+ * - 複拍子（6/8, 9/8, 12/8）：
+ *   - subdivide = true：細分至八分音符（6/8 為每小節 6 響，重音在 0, 3）
+ *   - subdivide = false：僅敲附點四分大拍（6/8 為每小節 2 響，重音在 0）
+ * - 不規則八分拍號（5/8, 7/8）：
+ *   - subdivide = false：依 beatGrouping 敲不等長大拍（例 3+2+2 僅敲第 0, 3, 5 個八分音符，僅第 1 響為強拍），底層仍以八分脈動驅動
+ *   - subdivide = true：每個八分音符皆敲擊，並於拍群起點（0, 3, 5）給重音
+ */
+export function getMetronomePattern(
+  timeSignature: TimeSignatureId,
+  subdivideMetronomeBeat: boolean,
+  beatGrouping?: readonly number[]
+): EffectiveMetronomePattern {
+  const tsSpec = TIME_SIGNATURES[timeSignature];
+  const baseStepUnits = tsSpec.unitsPerMeasure / tsSpec.metronomeClicksPerMeasure;
+
+  // 1. 不規則八分拍號（5/8, 7/8）：支援不等長拍群大拍 vs 八分細分切換
+  if (tsSpec.isIrregularEighth) {
+    const fallback = timeSignature === '5/8' ? [3, 2] : [2, 2, 3];
+    const grouping =
+      beatGrouping && beatGrouping.length > 0 ? beatGrouping : fallback;
+    const groupStartSteps = getGroupingAccentIndices(grouping);
+    const totalEighths = tsSpec.metronomeClicksPerMeasure;
+
+    if (!subdivideMetronomeBeat) {
+      return {
+        clicksPerMeasure: groupStartSteps.length,
+        clickUnitsInMeasure: groupStartSteps.map((step) => step * baseStepUnits),
+        accentClickIndices: [0],
+        gridStepsPerMeasure: totalEighths,
+        activeGridSteps: groupStartSteps,
+        accentGridSteps: [0],
+      };
+    }
+
+    const allSteps = Array.from({ length: totalEighths }, (_, i) => i);
+    return {
+      clicksPerMeasure: totalEighths,
+      clickUnitsInMeasure: allSteps.map((step) => step * baseStepUnits),
+      accentClickIndices: groupStartSteps,
+      gridStepsPerMeasure: totalEighths,
+      activeGridSteps: allSteps,
+      accentGridSteps: groupStartSteps,
+    };
+  }
+
+  // 2. 複拍子（6/8, 9/8, 12/8）
+  if (tsSpec.isCompound && !subdivideMetronomeBeat) {
+    const compoundMainBeats = Math.max(1, Math.round(tsSpec.beatsPerMeasure / 3));
+    const allMainSteps = Array.from({ length: compoundMainBeats }, (_, i) => i);
+    const mainStepUnits = tsSpec.unitsPerMeasure / compoundMainBeats;
+    return {
+      clicksPerMeasure: compoundMainBeats,
+      clickUnitsInMeasure: allMainSteps.map((step) => step * mainStepUnits),
+      accentClickIndices: [0],
+      gridStepsPerMeasure: compoundMainBeats,
+      activeGridSteps: allMainSteps,
+      accentGridSteps: [0],
+    };
+  }
+
+  // 3. 一般單拍子（含 5/4 不規則四分拍重音）與開啟細分之複拍子
+  const totalClicks = tsSpec.metronomeClicksPerMeasure;
+  const allSteps = Array.from({ length: totalClicks }, (_, i) => i);
+  const accentIndices =
+    beatGrouping && beatGrouping.length > 0
+      ? getGroupingAccentIndices(beatGrouping)
+      : tsSpec.accentClickIndices;
+
+  return {
+    clicksPerMeasure: totalClicks,
+    clickUnitsInMeasure: allSteps.map((step) => step * baseStepUnits),
+    accentClickIndices: accentIndices,
+    gridStepsPerMeasure: totalClicks,
+    activeGridSteps: allSteps,
+    accentGridSteps: accentIndices,
+  };
+}
 
 /** 人聲四部定義（供人聲單聲部音域選擇與 SATB 混音器使用） */
 export interface VocalPartSpec {
@@ -768,7 +1132,7 @@ export function toMidi(
   accidental: AccidentalType,
   octave: number
 ): number {
-  const offset = accidental === '#' ? 1 : accidental === 'b' ? -1 : 0;
+  const offset = accidentalToSemitoneOffset(accidental);
   return (octave + 1) * 12 + STEP_SEMITONE[step] + offset;
 }
 
@@ -1058,7 +1422,7 @@ export function buildTunerHintPlan(
   const triadNotes = [rootNote, thirdNote, fifthNote];
 
   const displayPitchName = (p: Pitch) =>
-    `${p.step}${p.accidental === '#' ? '♯' : p.accidental === 'b' ? '♭' : ''}${p.octave}`;
+    `${p.step}${formatAccidentalGlyph(p.accidental)}${p.octave}`;
 
   if (hintType === 'opening_pitch') {
     const notes =
@@ -1174,8 +1538,7 @@ export function getEventAnnotationLabel(
   // 和弦取最高旋律音作為代表（單音則為唯一元素）
   const pitch = event.pitches[event.pitches.length - 1];
   const deg = ((pitch.scaleDegree % 7) + 7) % 7;
-  const accGlyph =
-    pitch.accidental === '#' ? '♯' : pitch.accidental === 'b' ? '♭' : '';
+  const accGlyph = formatAccidentalGlyph(pitch.accidental);
 
   if (annotationMode === 'solfege_movable') {
     if (resolvedMode === 'major') return MOVABLE_MAJOR_SOLFEGE[deg];
@@ -1197,12 +1560,23 @@ export function getEventAnnotationLabel(
     return JIANPU_NATURAL_MINOR[deg];
   }
 
-  // counting：節拍數（1 e & a / 6/8 為 1..6）
+  // counting：節拍數（四分基底 1 e & a；二分基底以二分音符為拍 1 e & a；八分基底以八分音符計數 1..N 與 &）
   const unit = event.startUnitInMeasure;
-  if (TIME_SIGNATURES[timeSignature].isCompound) {
+  const tsSpec = TIME_SIGNATURES[timeSignature];
+  if (tsSpec.beatValue === 8) {
     const eighthBeat = Math.floor(unit / 6) + 1;
     const rem = unit % 6;
     if (rem === 0) return String(eighthBeat);
+    return '&';
+  }
+
+  if (tsSpec.beatValue === 2) {
+    const halfBeat = Math.floor(unit / 24) + 1;
+    const rem = unit % 24;
+    if (rem === 0) return String(halfBeat);
+    if (rem === 6) return 'e';
+    if (rem === 12) return '&';
+    if (rem === 18) return 'a';
     return '&';
   }
 

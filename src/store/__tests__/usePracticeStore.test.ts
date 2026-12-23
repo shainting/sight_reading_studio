@@ -145,21 +145,36 @@ describe('usePracticeStore 速度（BPM）預設值與持久化', () => {
     expect(usePracticeStore.getState().selectedKeyIds).toEqual(['G:major']);
   });
 
-  it('音高聲音、節拍器聲音與循環播放開關具備正確預設值並可獨立切換', () => {
+  it('音高聲音、節拍器聲音、細分節拍器拍點（預設關閉）與循環播放開關具備正確預設值並可獨立切換', () => {
     const store = usePracticeStore.getState();
     expect(store.pitchSoundEnabled).toBe(true);
     expect(store.metronomeEnabled).toBe(true);
+    expect(store.subdivideMetronomeBeat).toBe(false);
     expect(store.loopEnabled).toBe(false);
 
     store.setPitchSoundEnabled(false);
     store.setMetronomeEnabled(false);
+    store.setSubdivideMetronomeBeat(true);
     store.setLoopEnabled(true);
     expect(usePracticeStore.getState().pitchSoundEnabled).toBe(false);
     expect(usePracticeStore.getState().metronomeEnabled).toBe(false);
+    expect(usePracticeStore.getState().subdivideMetronomeBeat).toBe(true);
     expect(usePracticeStore.getState().loopEnabled).toBe(true);
 
     store.setPitchSoundEnabled(true);
     store.setMetronomeEnabled(true);
+    store.setSubdivideMetronomeBeat(false);
     store.setLoopEnabled(false);
+  });
+
+  it('顯示小節數開關預設為開啟並可即時切換', () => {
+    const store = usePracticeStore.getState();
+    expect(store.showMeasureNumbers).toBe(true);
+
+    store.setShowMeasureNumbers(false);
+    expect(usePracticeStore.getState().showMeasureNumbers).toBe(false);
+
+    store.setShowMeasureNumbers(true);
+    expect(usePracticeStore.getState().showMeasureNumbers).toBe(true);
   });
 });

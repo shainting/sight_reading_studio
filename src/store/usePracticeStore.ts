@@ -67,7 +67,7 @@ export const ALL_KEY_CHOICES: readonly KeyChoiceItem[] = [
   ...ALL_MINOR_KEY_CHOICES,
 ];
 
-/** 依難度等級回傳建議練習調號清單（與 SRF 分級理念一致，循序漸進） */
+/** 依難度等級回傳建議練習調號清單（循序漸進由 0 升降推進至全部 30 個大小調） */
 export function getSuggestedKeyChoices(level: DifficultyLevel): KeyChoiceItem[] {
   const ids: KeyChoiceId[] =
     level === 1
@@ -87,7 +87,7 @@ export function getSuggestedKeyChoices(level: DifficultyLevel): KeyChoiceItem[] 
                 'G:minor',
                 'F:minor',
               ]
-            : level <= 6
+            : level === 5
               ? [
                   'C:major',
                   'G:major',
@@ -102,7 +102,49 @@ export function getSuggestedKeyChoices(level: DifficultyLevel): KeyChoiceItem[] 
                   'D:minor',
                   'Bb:minor',
                 ]
-              : ALL_KEY_CHOICES.map((item) => item.id);
+              : level === 6
+                ? [
+                    'C:major',
+                    'G:major',
+                    'F:major',
+                    'D:major',
+                    'Bb:major',
+                    'A:major',
+                    'Eb:major',
+                    'E:major',
+                    'Ab:major',
+                    'C:minor',
+                    'G:minor',
+                    'F:minor',
+                    'D:minor',
+                    'Bb:minor',
+                    'A:minor',
+                    'Eb:minor',
+                  ]
+                : level === 7
+                  ? [
+                      'C:major',
+                      'G:major',
+                      'F:major',
+                      'D:major',
+                      'Bb:major',
+                      'A:major',
+                      'Eb:major',
+                      'E:major',
+                      'Ab:major',
+                      'B:major',
+                      'Db:major',
+                      'C:minor',
+                      'G:minor',
+                      'F:minor',
+                      'D:minor',
+                      'Bb:minor',
+                      'A:minor',
+                      'Eb:minor',
+                      'E:minor',
+                      'Ab:minor',
+                    ]
+                  : ALL_KEY_CHOICES.map((item) => item.id);
 
   return ids.map((id) => {
     const [key, tonality] = id.split(':') as [KeySignatureId, 'major' | 'minor'];
@@ -183,12 +225,14 @@ export interface PracticeState {
   bpm: number;
   pitchSoundEnabled: boolean;
   metronomeEnabled: boolean;
+  subdivideMetronomeBeat: boolean;
   countInEnabled: boolean;
   loopEnabled: boolean;
   cursorMode: CursorMode;
   tunerHintType: TunerHintType;
   scoreZoom: number;
   noteAnnotation: NoteAnnotationMode;
+  showMeasureNumbers: boolean;
   showHarmonyHints: boolean;
   disappearingMeasures: boolean;
 
@@ -229,12 +273,14 @@ export interface PracticeState {
   hydrateSavedBpm: () => void;
   setPitchSoundEnabled: (enabled: boolean) => void;
   setMetronomeEnabled: (enabled: boolean) => void;
+  setSubdivideMetronomeBeat: (enabled: boolean) => void;
   setCountInEnabled: (enabled: boolean) => void;
   setLoopEnabled: (enabled: boolean) => void;
   setCursorMode: (mode: CursorMode) => void;
   setTunerHintType: (type: TunerHintType) => void;
   setScoreZoom: (zoom: number) => void;
   setNoteAnnotation: (mode: NoteAnnotationMode) => void;
+  setShowMeasureNumbers: (show: boolean) => void;
   setShowHarmonyHints: (show: boolean) => void;
   setDisappearingMeasures: (enabled: boolean) => void;
 
@@ -342,12 +388,14 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
   bpm: DEFAULT_BPM,
   pitchSoundEnabled: true,
   metronomeEnabled: true,
+  subdivideMetronomeBeat: false,
   countInEnabled: true,
   loopEnabled: false,
   cursorMode: 'beat_smooth',
   tunerHintType: 'tonic_arpeggio_block',
   scoreZoom: 100,
   noteAnnotation: 'off',
+  showMeasureNumbers: true,
   showHarmonyHints: false,
   disappearingMeasures: false,
 
@@ -577,6 +625,7 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
   },
   setPitchSoundEnabled: (enabled) => set({ pitchSoundEnabled: enabled }),
   setMetronomeEnabled: (enabled) => set({ metronomeEnabled: enabled }),
+  setSubdivideMetronomeBeat: (enabled) => set({ subdivideMetronomeBeat: enabled }),
   setCountInEnabled: (enabled) => set({ countInEnabled: enabled }),
   setLoopEnabled: (enabled) => set({ loopEnabled: enabled }),
   setCursorMode: (mode) => set({ cursorMode: mode }),
@@ -584,6 +633,7 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
   setScoreZoom: (zoom) =>
     set({ scoreZoom: Math.max(50, Math.min(200, Math.round(zoom))) }),
   setNoteAnnotation: (mode) => set({ noteAnnotation: mode }),
+  setShowMeasureNumbers: (show) => set({ showMeasureNumbers: show }),
   setShowHarmonyHints: (show) => set({ showHarmonyHints: show }),
   setDisappearingMeasures: (enabled) => set({ disappearingMeasures: enabled }),
 

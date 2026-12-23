@@ -40,7 +40,12 @@ import {
   type VocalPartId,
   type VoiceId,
 } from '@/engine/types';
-import { getEventAnnotationLabel, TIME_SIGNATURES } from '@/engine/musicTheory';
+import {
+  formatBeatGrouping,
+  getEventAnnotationLabel,
+  getMainBeatUnitsInMeasure,
+  KEY_SIGNATURES,
+} from '@/engine/musicTheory';
 import {
   buildRowSmoothTrack,
   evaluateRowSmoothX,
@@ -63,6 +68,8 @@ export interface ScoreRendererProps {
   zoom?: number;
   /** 音符底下輔助標註模式（唱名／固定調／音名／簡譜／節拍數） */
   noteAnnotation?: NoteAnnotationMode;
+  /** 是否於第 2 小節起在五線譜各小節左上方顯示小節編號（預設 true） */
+  showMeasureNumbers?: boolean;
   disappearingMeasures: boolean;
   /** 是否顯示每小節下方的隱含和聲級數提示 */
   showHarmonyHints?: boolean;
@@ -93,11 +100,30 @@ interface MeasureCursorLayout {
   eventAnchors: Array<{ unitInMeasure: number; x: number }>;
 }
 
-/** 100% 標準縮放下的基準樂譜邏輯寬度（四小節置中於開闊畫布，放大時自動貼合全寬與重排換行） */
+/** 100% 標準縮放下的基準樂譜邏輯寬度（4/4 等一般拍號為 920px，5/4、9/8、6/4、12/8 等長拍號適度放寬以容納 4 小節一行且不擁擠） */
 const BASE_SCORE_WIDTH = 920;
 
-/** 依邏輯畫布寬度決定每行最多顯示的小節數，避免大幅放大時音符擁擠或產生水平捲軸 */
-function resolveMeasuresPerRow(logicalWidth: number): number {
+function resolveBaseScoreWidth(unitsPerMeasure: number): number {
+  if (unitsPerMeasure > 72) return 1060;
+  if (unitsPerMeasure > 60) return 1140;
+  if (unitsPerMeasure > 48) return 1060;
+  return BASE_SCORE_WIDTH;
+}
+
+/** 依邏輯畫布寬度與單一小節長度決定每行最多顯示的小節數（5/4、9/8 等於正常比例下維持 4 小節一行） */
+function resolveMeasuresPerRow(
+  logicalWidth: number,
+  unitsPerMeasure: number
+): number {
+  if (unitsPerMeasure > 72) {
+    return logicalWidth >= 760 ? 2 : 1;
+  }
+  if (unitsPerMeasure > 60) {
+    if (logicalWidth >= 980) return 4;
+    if (logicalWidth >= 720) return 3;
+    if (logicalWidth >= 460) return 2;
+    return 1;
+  }
   if (logicalWidth >= 800) return 4;
   if (logicalWidth >= 620) return 3;
   if (logicalWidth >= 420) return 2;
@@ -165,9 +191,26 @@ function getRestDisplayKey(
   return duration === 'w' ? 'd/5' : 'b/4';
 }
 
-function getBeamGroups(timeSignature: TimeSignatureId): Fraction[] {
-  if (timeSignature === '6/8') {
+function getBeamGroups(
+  timeSignature: TimeSignatureId,
+  beatGrouping?: readonly number[]
+): Fraction[] {
+  if (
+    timeSignature === '3/8' ||
+    timeSignature === '6/8' ||
+    timeSignature === '9/8' ||
+    timeSignature === '12/8'
+  ) {
     return [new Fraction(3, 8)];
+  }
+  if (timeSignature === '5/8' || timeSignature === '7/8') {
+    const groups =
+      beatGrouping && beatGrouping.length > 0
+        ? beatGrouping
+        : timeSignature === '5/8'
+          ? [3, 2]
+          : [2, 2, 3];
+    return groups.map((g) => new Fraction(g, 8));
   }
   return [new Fraction(1, 4)];
 }
@@ -253,6 +296,7 @@ export function ScoreRenderer({
   cursorMode,
   zoom = 100,
   noteAnnotation = 'off',
+  showMeasureNumbers = true,
   disappearingMeasures,
   showHarmonyHints = false,
   satbMixer,
@@ -308,14 +352,15 @@ export function ScoreRenderer({
   }, []);
 
   // 計算無水平捲軸縮放幾何：
-  // - 縮小或中等倍率：基準 920px 置中等比縮放，零重繪 60fps
+  // - 縮小或中等倍率：依拍號基準寬度置中等比縮放，零重繪 60fps
   // - 放大超過全視窗寬度時：顯示寬度貼齊視窗全寬（0 水平捲軸），邏輯寬度等比縮小並自動重排每行小節數
   const scaleFactor = Math.max(0.5, Math.min(2.0, zoom / 100));
-  const exceedsViewport = BASE_SCORE_WIDTH * scaleFactor > availableWidth;
+  const baseScoreWidth = resolveBaseScoreWidth(score.unitsPerMeasure);
+  const exceedsViewport = baseScoreWidth * scaleFactor > availableWidth;
   const logicalWidth = exceedsViewport
     ? Math.max(260, Math.floor(availableWidth / scaleFactor))
-    : BASE_SCORE_WIDTH;
-  const measuresPerRow = resolveMeasuresPerRow(logicalWidth);
+    : baseScoreWidth;
+  const measuresPerRow = resolveMeasuresPerRow(logicalWidth, score.unitsPerMeasure);
 
   // 主渲染 Effect：僅在 score、logicalWidth、measuresPerRow、noteAnnotation 或 showHarmonyHints 變更時重建 VexFlow SVG
   useEffect(() => {
@@ -371,7 +416,10 @@ export function ScoreRenderer({
     }
 
     const usableRowWidth = Math.max(180, svgWidth - marginX * 2);
-    const beamGroups = getBeamGroups(score.config.timeSignature);
+    const beamGroups = getBeamGroups(
+      score.config.timeSignature,
+      score.beatGrouping
+    );
 
     const recordVoiceElement = (voiceId: string, el: SVGElement) => {
       el.setAttribute('data-voice-id', voiceId);
@@ -388,7 +436,10 @@ export function ScoreRenderer({
       const endMeasureIdx = Math.min(startMeasureIdx + measuresPerRow, totalMeasures);
       const measuresInThisRow = endMeasureIdx - startMeasureIdx;
 
-      const firstMeasureExtra = row === 0 ? 78 : 52;
+      // 高升降記號調號（5～7 升降）行首譜號＋調號較寬，自動增加行首小節寬度補償避免音符擁擠
+      const keyAccidentalCount = Math.abs(KEY_SIGNATURES[score.resolvedKey].fifths);
+      const keySigExtra = keyAccidentalCount >= 5 ? (keyAccidentalCount - 3) * 10 : 0;
+      const firstMeasureExtra = (row === 0 ? 78 : 52) + keySigExtra;
       const regularMeasureWidth =
         measuresInThisRow > 1
           ? Math.floor((usableRowWidth - firstMeasureExtra) / measuresInThisRow)
@@ -1046,13 +1097,39 @@ export function ScoreRenderer({
           }
         }
 
-        // 小節編號標記（每行行首顯示）
-        if (isRowStart && mIdx > 0) {
+        // 不規則拍號（5 拍：2+3 / 3+2；7 拍：2+2+3 / 2+3+2 / 3+2+2）於第 1 小節拍號上方標註實際拍群
+        if (isFirstOverall && score.beatGrouping && score.beatGrouping.length > 0) {
+          const firstLayout = measureLayoutMapRef.current.get(0);
+          const labelX = Math.max(
+            currentX + 12,
+            (firstLayout?.noteStartX ?? currentX + 60) - 28
+          );
+          const groupingText = `(${formatBeatGrouping(score.beatGrouping)})`;
+          const grpEl = context.openGroup('beat-grouping-label');
+          if (grpEl instanceof SVGElement) {
+            grpEl.setAttribute('data-beat-grouping', formatBeatGrouping(score.beatGrouping));
+          }
+          context.save();
+          context.setFont('Arial', 11.5, 'bold');
+          context.setFillStyle('#334155');
+          context.fillText(groupingText, labelX, trebleY + 26);
+          context.restore();
+          context.closeGroup();
+        }
+
+        // 小節編號標記（除第 1 小節外，每小節左上方皆顯示，依顯示設定開關控制）
+        if (showMeasureNumbers && mIdx > 0) {
+          context.openGroup('measure-number');
           context.save();
           context.setFont('Arial', 10, 'normal');
           context.setFillStyle('#94a3b8');
-          context.fillText(String(mIdx + 1), currentX + 2, trebleY + 26);
+          context.fillText(
+            String(mIdx + 1),
+            currentX + (isRowStart ? 2 : 4),
+            trebleY + 26
+          );
           context.restore();
+          context.closeGroup();
         }
 
         measureGroupMapRef.current.set(mIdx, measureGroups);
@@ -1152,7 +1229,7 @@ export function ScoreRenderer({
     }
 
     setSvgDimensions({ width: svgWidth, height: svgHeight });
-  }, [score, logicalWidth, measuresPerRow, noteAnnotation, showHarmonyHints]);
+  }, [score, logicalWidth, measuresPerRow, noteAnnotation, showMeasureNumbers, showHarmonyHints]);
 
   // 輕量更新 Effect A：依 cursorMode（每拍移動 / 每音符移動 / 關閉）即時計算游標、音符高亮與消失小節
   useEffect(() => {
@@ -1241,11 +1318,19 @@ export function ScoreRenderer({
           });
         }
       } else {
-        // 模式三：每拍定格（Beat Step）
-        const tsSpec = TIME_SIGNATURES[score.config.timeSignature];
-        const mainBeatStep = tsSpec.isCompound ? 18 : UNITS_PER_QUARTER;
-        const targetUnit =
-          Math.floor(cursor.unitInMeasure / mainBeatStep) * mainBeatStep;
+        // 模式三：每拍定格（Beat Step）— 依大拍拍點陣列定位（5/8 與 7/8 依 beatGrouping 不等長拍群起點跳動）
+        const mainBeatUnits = getMainBeatUnitsInMeasure(
+          score.config.timeSignature,
+          score.beatGrouping
+        );
+        let targetUnit = mainBeatUnits[0] ?? 0;
+        for (const beatUnit of mainBeatUnits) {
+          if (beatUnit <= cursor.unitInMeasure) {
+            targetUnit = beatUnit;
+          } else {
+            break;
+          }
+        }
         const layout = measureLayoutMapRef.current.get(cursor.measureIndex);
 
         if (layout) {
@@ -1284,7 +1369,7 @@ export function ScoreRenderer({
         }
       }
     });
-  }, [cursor, cursorMode, playbackStatus, disappearingMeasures, score, logicalWidth, measuresPerRow, noteAnnotation]);
+  }, [cursor, cursorMode, playbackStatus, disappearingMeasures, score, logicalWidth, measuresPerRow, noteAnnotation, showMeasureNumbers, showHarmonyHints]);
 
   // 輕量更新 Effect B：SATB 四聲部視覺聚焦與靜音淡化
   useEffect(() => {
@@ -1304,7 +1389,7 @@ export function ScoreRenderer({
         el.classList.toggle('vf-dimmed-voice', !isMuted && isDimmedByOtherFocus);
       }
     }
-  }, [score, satbMixer, logicalWidth, measuresPerRow, noteAnnotation]);
+  }, [score, satbMixer, logicalWidth, measuresPerRow, noteAnnotation, showMeasureNumbers, showHarmonyHints]);
 
   // 輕量更新 Effect C：每拍平順模式（beat_smooth）60fps 連續插值滑動（直接對齊 Tone.Transport.ticks，零 React 重繪）
   useEffect(() => {
@@ -1382,7 +1467,7 @@ export function ScoreRenderer({
         ?.classList.add('vf-preview-note');
     }
     prevPreviewIdRef.current = previewedEventId;
-  }, [previewedEventId, score, logicalWidth, measuresPerRow, noteAnnotation]);
+  }, [previewedEventId, score, logicalWidth, measuresPerRow, noteAnnotation, showMeasureNumbers, showHarmonyHints]);
 
   // 事件委派：點擊任意非休止音符即時試聽該音符（或和弦）音高
   const handleSvgClick = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -1414,7 +1499,7 @@ export function ScoreRenderer({
     svg.setAttribute('height', String(scaledHeight));
     svg.style.width = `${scaledWidth}px`;
     svg.style.height = `${scaledHeight}px`;
-  }, [scaledWidth, scaledHeight, score, logicalWidth, measuresPerRow, noteAnnotation]);
+  }, [scaledWidth, scaledHeight, score, logicalWidth, measuresPerRow, noteAnnotation, showMeasureNumbers, showHarmonyHints]);
 
   const showOverlayLine = useMemo(
     () => cursorMode !== 'off' && cursorCoords !== null,

@@ -1,6 +1,7 @@
 /**
  * 演算法節奏積木庫
- * 依據拍號（4/4, 3/4, 2/4, 6/8）與難度（Level 1 ～ Level 8）提供完全符合記譜法規範的拍群模板。
+ * 依據全 14 種拍號（2/4, 3/4, 4/4, 5/4, 6/4, 2/2, 3/2, 4/2, 3/8, 5/8, 6/8, 7/8, 9/8, 12/8）
+ * 與難度（Level 1 ～ Level 8）提供完全符合記譜法規範的拍群模板。
  * 每一組節奏小節皆由精確整數時值單位拼裝，保證 100% 符合拍號總拍數。
  */
 
@@ -165,14 +166,54 @@ function getCompoundOneBeatPatterns(
 }
 
 /**
+ * 二分音符基底（2/2, 3/2, 4/2）1 大拍積木（24 units = 1 個二分音符）
+ */
+function getHalfBeatPatterns(
+  level: DifficultyLevel,
+  allowRestHere: boolean
+): WeightedChoice<readonly RawToken[]>[] {
+  const choices: WeightedChoice<readonly RawToken[]>[] = [
+    { value: [{ d: 'h' }], weight: level === 1 ? 56 : level <= 3 ? 38 : 26 },
+    { value: [{ d: 'q' }, { d: 'q' }], weight: level === 1 ? 44 : 36 },
+  ];
+
+  if (level >= 2 && allowRestHere) {
+    choices.push(
+      { value: [{ d: 'h', r: true }], weight: 8 },
+      { value: [{ d: 'q', r: true }, { d: 'q' }], weight: 9 }
+    );
+  }
+  if (level >= 2) {
+    choices.push(
+      { value: [{ d: 'q' }, { d: '8' }, { d: '8' }], weight: 22 },
+      { value: [{ d: '8' }, { d: '8' }, { d: 'q' }], weight: 20 }
+    );
+  }
+  if (level >= 3) {
+    choices.push({ value: [{ d: 'qd' }, { d: '8' }], weight: 26 });
+  }
+  if (level >= 4) {
+    choices.push(
+      { value: [{ d: '8' }, { d: 'q' }, { d: '8' }], weight: 16 },
+      { value: [{ d: '8' }, { d: '8' }, { d: '8' }, { d: '8' }], weight: 20 }
+    );
+  }
+  if (level >= 6) {
+    choices.push({ value: [{ d: 'qd' }, { d: '16' }, { d: '16' }], weight: 16 });
+  }
+  return choices;
+}
+
+/**
  * 終止小節（最後一小節）專用節奏：確保最後一音為較長音符且不為休止符
  */
 function generateFinalMeasureRhythm(
   timeSignature: TimeSignatureId,
   level: DifficultyLevel,
-  prng: Prng
+  prng: Prng,
+  beatGrouping?: readonly number[]
 ): RhythmToken[] {
-  if (timeSignature === '4/4') {
+  if (timeSignature === '4/4' || timeSignature === '2/2') {
     const options: WeightedChoice<readonly RawToken[]>[] = [
       { value: [{ d: 'w' }], weight: level <= 2 ? 45 : 28 },
       { value: [{ d: 'h' }, { d: 'h' }], weight: 35 },
@@ -206,6 +247,125 @@ function generateFinalMeasureRhythm(
     return expandTokens(prng.weightedPick(options));
   }
 
+  if (timeSignature === '5/4') {
+    const is23 = beatGrouping?.[0] === 2;
+    const options: WeightedChoice<readonly RawToken[]>[] = is23
+      ? [
+          { value: [{ d: 'h' }, { d: 'hd' }], weight: 45 },
+          { value: [{ d: 'q' }, { d: 'q' }, { d: 'hd' }], weight: 35 },
+          { value: [{ d: 'h' }, { d: 'q' }, { d: 'h' }], weight: 25 },
+        ]
+      : [
+          { value: [{ d: 'hd' }, { d: 'h' }], weight: 45 },
+          { value: [{ d: 'h' }, { d: 'q' }, { d: 'h' }], weight: 35 },
+          { value: [{ d: 'q' }, { d: 'q' }, { d: 'q' }, { d: 'h' }], weight: 25 },
+        ];
+    return expandTokens(prng.weightedPick(options));
+  }
+
+  if (timeSignature === '6/4') {
+    const options: WeightedChoice<readonly RawToken[]>[] = [
+      { value: [{ d: 'hd' }, { d: 'hd' }], weight: 45 },
+      { value: [{ d: 'h' }, { d: 'q' }, { d: 'hd' }], weight: 35 },
+      { value: [{ d: 'q' }, { d: 'q' }, { d: 'q' }, { d: 'hd' }], weight: 25 },
+    ];
+    return expandTokens(prng.weightedPick(options));
+  }
+
+  if (timeSignature === '3/2') {
+    const options: WeightedChoice<readonly RawToken[]>[] = [
+      { value: [{ d: 'h' }, { d: 'w' }], weight: 45 },
+      { value: [{ d: 'h' }, { d: 'h' }, { d: 'h' }], weight: 35 },
+      { value: [{ d: 'q' }, { d: 'q' }, { d: 'w' }], weight: 25 },
+    ];
+    return expandTokens(prng.weightedPick(options));
+  }
+
+  if (timeSignature === '4/2') {
+    const options: WeightedChoice<readonly RawToken[]>[] = [
+      { value: [{ d: 'w' }, { d: 'w' }], weight: 45 },
+      { value: [{ d: 'h' }, { d: 'h' }, { d: 'w' }], weight: 35 },
+      { value: [{ d: 'h' }, { d: 'h' }, { d: 'h' }, { d: 'h' }], weight: 25 },
+    ];
+    return expandTokens(prng.weightedPick(options));
+  }
+
+  if (timeSignature === '3/8') {
+    const options: WeightedChoice<readonly RawToken[]>[] = [
+      { value: [{ d: 'qd' }], weight: 65 },
+      { value: [{ d: 'q' }, { d: '8' }], weight: 35 },
+    ];
+    return expandTokens(prng.weightedPick(options));
+  }
+
+  if (timeSignature === '5/8') {
+    const is23 = beatGrouping?.[0] === 2;
+    const options: WeightedChoice<readonly RawToken[]>[] = is23
+      ? [
+          { value: [{ d: 'q' }, { d: 'qd' }], weight: 55 },
+          { value: [{ d: 'q' }, { d: 'q' }, { d: '8' }], weight: 30 },
+        ]
+      : [
+          { value: [{ d: 'qd' }, { d: 'q' }], weight: 55 },
+          { value: [{ d: 'q' }, { d: '8' }, { d: 'q' }], weight: 35 },
+        ];
+    if (level >= 2) {
+      options.push(
+        is23
+          ? { value: [{ d: '8' }, { d: '8' }, { d: 'qd' }], weight: 28 }
+          : { value: [{ d: '8' }, { d: '8' }, { d: '8' }, { d: 'q' }], weight: 25 }
+      );
+    }
+    return expandTokens(prng.weightedPick(options));
+  }
+
+  if (timeSignature === '7/8') {
+    const key = beatGrouping ? beatGrouping.join('+') : '2+2+3';
+    const options: WeightedChoice<readonly RawToken[]>[] =
+      key === '2+3+2'
+        ? [
+            { value: [{ d: 'q' }, { d: 'qd' }, { d: 'q' }], weight: 55 },
+            { value: [{ d: 'q' }, { d: 'q' }, { d: '8' }, { d: 'q' }], weight: 35 },
+          ]
+        : key === '3+2+2'
+          ? [
+              { value: [{ d: 'qd' }, { d: 'h' }], weight: 48 },
+              { value: [{ d: 'qd' }, { d: 'q' }, { d: 'q' }], weight: 38 },
+            ]
+          : [
+              { value: [{ d: 'h' }, { d: 'qd' }], weight: 48 },
+              { value: [{ d: 'q' }, { d: 'q' }, { d: 'qd' }], weight: 38 },
+            ];
+    if (level >= 2) {
+      options.push(
+        key === '2+3+2'
+          ? { value: [{ d: '8' }, { d: '8' }, { d: 'qd' }, { d: 'q' }], weight: 26 }
+          : key === '3+2+2'
+            ? { value: [{ d: '8' }, { d: '8' }, { d: '8' }, { d: 'h' }], weight: 26 }
+            : { value: [{ d: '8' }, { d: '8' }, { d: 'q' }, { d: 'qd' }], weight: 26 }
+      );
+    }
+    return expandTokens(prng.weightedPick(options));
+  }
+
+  if (timeSignature === '9/8') {
+    const options: WeightedChoice<readonly RawToken[]>[] = [
+      { value: [{ d: 'hd' }, { d: 'qd' }], weight: 42 },
+      { value: [{ d: 'qd' }, { d: 'qd' }, { d: 'qd' }], weight: 34 },
+      { value: [{ d: 'q' }, { d: '8' }, { d: 'qd' }, { d: 'qd' }], weight: 24 },
+    ];
+    return expandTokens(prng.weightedPick(options));
+  }
+
+  if (timeSignature === '12/8') {
+    const options: WeightedChoice<readonly RawToken[]>[] = [
+      { value: [{ d: 'hd' }, { d: 'hd' }], weight: 46 },
+      { value: [{ d: 'qd' }, { d: 'qd' }, { d: 'hd' }], weight: 34 },
+      { value: [{ d: 'q' }, { d: '8' }, { d: 'qd' }, { d: 'hd' }], weight: 24 },
+    ];
+    return expandTokens(prng.weightedPick(options));
+  }
+
   // 6/8 終止小節
   const options68: WeightedChoice<readonly RawToken[]>[] = [
     { value: [{ d: 'hd' }], weight: level <= 2 ? 48 : 30 },
@@ -228,13 +388,19 @@ export function generateMeasureRhythm(
     isFirstMeasure: boolean;
     isFinalMeasure: boolean;
     isCadenceHalfway: boolean;
+    beatGrouping?: readonly number[];
   },
   prng: Prng
 ): RhythmToken[] {
   const tsSpec = TIME_SIGNATURES[timeSignature];
 
   if (options.isFinalMeasure) {
-    return generateFinalMeasureRhythm(timeSignature, level, prng);
+    return generateFinalMeasureRhythm(
+      timeSignature,
+      level,
+      prng,
+      options.beatGrouping
+    );
   }
 
   const rawTokens: RawToken[] = [];
@@ -300,6 +466,130 @@ export function generateMeasureRhythm(
         rawTokens.push(...prng.weightedPick(getSimpleOneBeatPatterns(level, canRest)));
       }
     });
+  } else if (timeSignature === '5/4') {
+    // 5/4：依實際拍群（2+3 或 3+2）拼裝（總計 60 units）
+    const grouping = options.beatGrouping ?? [3, 2];
+    const group3Layouts: WeightedChoice<readonly ('1' | '2' | '3')[]>[] = [
+      { value: ['1', '1', '1'], weight: 45 },
+      { value: ['2', '1'], weight: 30 },
+      { value: ['1', '2'], weight: 18 },
+      { value: ['3'], weight: level <= 2 ? 12 : 6 },
+    ];
+    const group2Layouts: WeightedChoice<readonly ('1' | '2')[]>[] = [
+      { value: ['1', '1'], weight: 62 },
+      { value: ['2'], weight: options.isCadenceHalfway ? 48 : 32 },
+    ];
+    const slots = grouping.flatMap((g) =>
+      g === 3 ? prng.weightedPick(group3Layouts) : prng.weightedPick(group2Layouts)
+    );
+    slots.forEach((slot, idx) => {
+      const canRest = !(options.isFirstMeasure && idx === 0);
+      if (slot === '3') {
+        rawTokens.push({ d: 'hd' });
+      } else if (slot === '2') {
+        rawTokens.push(...prng.weightedPick(getSimpleTwoBeatPatterns(level, canRest)));
+      } else {
+        rawTokens.push(...prng.weightedPick(getSimpleOneBeatPatterns(level, canRest)));
+      }
+    });
+  } else if (timeSignature === '6/4') {
+    // 6/4：標準 3+3 拍群結構（36 + 36 = 72 units）
+    const group3Layouts: WeightedChoice<readonly ('1' | '2' | '3')[]>[] = [
+      { value: ['1', '1', '1'], weight: 46 },
+      { value: ['2', '1'], weight: 28 },
+      { value: ['1', '2'], weight: 18 },
+      { value: ['3'], weight: level <= 2 ? 14 : 8 },
+    ];
+    const slots = [
+      ...prng.weightedPick(group3Layouts),
+      ...prng.weightedPick(group3Layouts),
+    ];
+    slots.forEach((slot, idx) => {
+      const canRest = !(options.isFirstMeasure && idx === 0);
+      if (slot === '3') {
+        rawTokens.push({ d: 'hd' });
+      } else if (slot === '2') {
+        rawTokens.push(...prng.weightedPick(getSimpleTwoBeatPatterns(level, canRest)));
+      } else {
+        rawTokens.push(...prng.weightedPick(getSimpleOneBeatPatterns(level, canRest)));
+      }
+    });
+  } else if (timeSignature === '2/2') {
+    // 2/2：兩大二分音符拍（24 + 24 = 48 units）
+    const useFullBar = level <= 2 && !options.isFirstMeasure && prng.chance(0.15);
+    if (useFullBar) {
+      rawTokens.push({ d: 'w' });
+    } else {
+      for (let beat = 0; beat < 2; beat += 1) {
+        const canRest = !(options.isFirstMeasure && beat === 0);
+        rawTokens.push(...prng.weightedPick(getHalfBeatPatterns(level, canRest)));
+      }
+    }
+  } else if (timeSignature === '3/2') {
+    // 3/2：三大二分音符拍（24 × 3 = 72 units）
+    const layouts: WeightedChoice<readonly ('1' | '2')[]>[] = [
+      { value: ['1', '1', '1'], weight: 65 },
+      { value: ['2', '1'], weight: 20 },
+      { value: ['1', '2'], weight: options.isCadenceHalfway ? 30 : 15 },
+    ];
+    const layout = prng.weightedPick(layouts);
+    layout.forEach((slot, idx) => {
+      const canRest = !(options.isFirstMeasure && idx === 0);
+      if (slot === '2') {
+        rawTokens.push({ d: 'w' });
+      } else {
+        rawTokens.push(...prng.weightedPick(getHalfBeatPatterns(level, canRest)));
+      }
+    });
+  } else if (timeSignature === '4/2') {
+    // 4/2：四大二分音符拍（遵守 2+2 中線，48 + 48 = 96 units）
+    for (let half = 0; half < 2; half += 1) {
+      const canRestFirst = !(options.isFirstMeasure && half === 0);
+      if (prng.chance(level <= 2 ? 0.25 : 0.14)) {
+        rawTokens.push({ d: 'w' });
+      } else {
+        rawTokens.push(...prng.weightedPick(getHalfBeatPatterns(level, canRestFirst)));
+        rawTokens.push(...prng.weightedPick(getHalfBeatPatterns(level, true)));
+      }
+    }
+  } else if (timeSignature === '3/8') {
+    // 3/8：1 組 3 個八分音符（18 units）
+    const canRest = !options.isFirstMeasure;
+    rawTokens.push(...prng.weightedPick(getCompoundOneBeatPatterns(level, canRest)));
+  } else if (timeSignature === '5/8') {
+    // 5/8：依實際拍群（2+3 或 3+2）拼裝（總計 30 units）
+    const grouping = options.beatGrouping ?? [3, 2];
+    grouping.forEach((g, idx) => {
+      const canRest = !(options.isFirstMeasure && idx === 0);
+      if (g === 3) {
+        rawTokens.push(...prng.weightedPick(getCompoundOneBeatPatterns(level, canRest)));
+      } else {
+        rawTokens.push(...prng.weightedPick(getSimpleOneBeatPatterns(level, canRest)));
+      }
+    });
+  } else if (timeSignature === '7/8') {
+    // 7/8：依實際拍群（2+2+3、2+3+2 或 3+2+2）拼裝（總計 42 units）
+    const grouping = options.beatGrouping ?? [2, 2, 3];
+    grouping.forEach((g, idx) => {
+      const canRest = !(options.isFirstMeasure && idx === 0);
+      if (g === 3) {
+        rawTokens.push(...prng.weightedPick(getCompoundOneBeatPatterns(level, canRest)));
+      } else {
+        rawTokens.push(...prng.weightedPick(getSimpleOneBeatPatterns(level, canRest)));
+      }
+    });
+  } else if (timeSignature === '9/8') {
+    // 9/8：三大附點四分拍（18 × 3 = 54 units）
+    for (let beat = 0; beat < 3; beat += 1) {
+      const canRest = !(options.isFirstMeasure && beat === 0);
+      rawTokens.push(...prng.weightedPick(getCompoundOneBeatPatterns(level, canRest)));
+    }
+  } else if (timeSignature === '12/8') {
+    // 12/8：四大附點四分拍（18 × 4 = 72 units）
+    for (let beat = 0; beat < 4; beat += 1) {
+      const canRest = !(options.isFirstMeasure && beat === 0);
+      rawTokens.push(...prng.weightedPick(getCompoundOneBeatPatterns(level, canRest)));
+    }
   } else {
     // 6/8 複拍子：兩大拍（18 + 18）或偶爾整小節附點二分（36）
     const useFullBar = level === 1 && !options.isFirstMeasure && prng.chance(0.15);
@@ -337,17 +627,41 @@ export function generateMeasureRhythm(
 }
 
 /**
- * 依據拍號回傳「整小節長音」對應的時值代碼（用於鋼琴低難度左手長音或終止低音）
+ * 依據拍號與不規則拍群回傳「整小節長音」對應的時值代碼序列（用於鋼琴低難度左手長音或終止低音）
  */
-export function getFullMeasureDuration(timeSignature: TimeSignatureId): DurationCode {
+export function getFullMeasureDurations(
+  timeSignature: TimeSignatureId,
+  beatGrouping?: readonly number[]
+): readonly DurationCode[] {
   switch (timeSignature) {
     case '4/4':
-      return 'w';
+    case '2/2':
+      return ['w'];
     case '3/4':
-      return 'hd';
-    case '2/4':
-      return 'h';
     case '6/8':
-      return 'hd';
+      return ['hd'];
+    case '2/4':
+      return ['h'];
+    case '5/4':
+      return beatGrouping?.[0] === 2 ? ['h', 'hd'] : ['hd', 'h'];
+    case '6/4':
+    case '12/8':
+      return ['hd', 'hd'];
+    case '3/2':
+      return ['w', 'h'];
+    case '4/2':
+      return ['w', 'w'];
+    case '3/8':
+      return ['qd'];
+    case '5/8':
+      return beatGrouping?.[0] === 2 ? ['q', 'qd'] : ['qd', 'q'];
+    case '7/8': {
+      const key = beatGrouping ? beatGrouping.join('+') : '2+2+3';
+      if (key === '2+3+2') return ['q', 'qd', 'q'];
+      if (key === '3+2+2') return ['qd', 'h'];
+      return ['h', 'qd'];
+    }
+    case '9/8':
+      return ['hd', 'qd'];
   }
 }

@@ -214,11 +214,77 @@ describe('generator 演算法樂譜生成引擎', () => {
     expect(sawRaisedLeadingTone).toBe(true);
   });
 
+  it('5 拍（5/4、5/8）會產出 2+3 或 3+2 拍群，7 拍（7/8）會產出 2+2+3、2+3+2 或 3+2+2 拍群且可依 seed 重現', () => {
+    const seen54 = new Set<string>();
+    const seen58 = new Set<string>();
+    const seen78 = new Set<string>();
+
+    for (let i = 0; i < 40; i += 1) {
+      const s54 = generateScore({
+        instrument: 'piano',
+        level: 3,
+        timeSignature: '5/4',
+        keySignature: 'C',
+        mode: 'major',
+        measureCount: 4,
+        seed: 5400 + i,
+      });
+      expect(s54.beatGrouping).toBeDefined();
+      const g54 = s54.beatGrouping!.join('+');
+      expect(['2+3', '3+2']).toContain(g54);
+      seen54.add(g54);
+
+      const s58 = generateScore({
+        instrument: 'violin',
+        level: 3,
+        timeSignature: '5/8',
+        keySignature: 'G',
+        mode: 'major',
+        measureCount: 4,
+        seed: 5800 + i,
+      });
+      expect(s58.beatGrouping).toBeDefined();
+      const g58 = s58.beatGrouping!.join('+');
+      expect(['2+3', '3+2']).toContain(g58);
+      seen58.add(g58);
+
+      const s78 = generateScore({
+        instrument: 'piano',
+        level: 4,
+        timeSignature: '7/8',
+        keySignature: 'D',
+        mode: 'harmonic_minor',
+        measureCount: 4,
+        seed: 7800 + i,
+      });
+      expect(s78.beatGrouping).toBeDefined();
+      const g78 = s78.beatGrouping!.join('+');
+      expect(['2+2+3', '2+3+2', '3+2+2']).toContain(g78);
+      seen78.add(g78);
+    }
+
+    expect(seen54.size).toBe(2);
+    expect(seen58.size).toBe(2);
+    expect(seen78.size).toBe(3);
+
+    // 規則拍號（如 4/4）不設 beatGrouping
+    const s44 = generateScore({
+      instrument: 'piano',
+      level: 2,
+      timeSignature: '4/4',
+      keySignature: 'C',
+      mode: 'major',
+      measureCount: 4,
+      seed: 4400,
+    });
+    expect(s44.beatGrouping).toBeUndefined();
+  });
+
   it(
-    '【全調式與全樂器窮舉壓力測試】5 樂器 × 3 調式 × 8 難度 × 4 拍號 × 7 調號（3,360 組合，總計 33,600 份樂譜）全部通過拍數、音域、SATB 無交叉與終止式驗證',
+    '【全調式與全樂器窮舉壓力測試】5 樂器 × 3 調式 × 8 難度 × 14 拍號 × 15 調號（25,200 組合，總計 50,400 份樂譜）全部通過拍數、音域、SATB 無交叉與終止式驗證',
     () => {
-      // 3,360 種組合 × 每組合 10 份 = 33,600 份樂譜（含大調、自然小調、和聲小調與 SATB 四部對位）
-      const SAMPLES_PER_COMBO = 10;
+      // 25,200 種組合 × 每組合 2 份 = 50,400 份樂譜（涵蓋全 14 種拍號、全 15 調號／30 大小調、和聲小調重升導音與 SATB 四部對位）
+      const SAMPLES_PER_COMBO = 2;
       const measureCounts: readonly MeasureCount[] = [4, 8, 16];
 
       let totalScores = 0;
@@ -432,7 +498,9 @@ describe('generator 演算法樂譜生成引擎', () => {
         }
       }
 
-      expect(totalScores).toBe(5 * 3 * 8 * 4 * 7 * SAMPLES_PER_COMBO);
+      expect(totalScores).toBe(
+        5 * 3 * 8 * TIME_SIGNATURE_IDS.length * KEY_SIGNATURE_IDS.length * SAMPLES_PER_COMBO
+      );
 
       const stepwiseRatio = stepwiseIntervals / totalMelodyIntervals;
       const recoveryRatio =

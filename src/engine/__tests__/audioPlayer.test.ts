@@ -9,6 +9,7 @@ import { generateScore } from '../generator';
  */
 const mockState = {
   now: 1.0,
+  transportTicks: 0,
   transportState: 'stopped' as 'stopped' | 'started' | 'paused',
   scheduled: [] as Array<{ tickStr: string; cb: (time: number) => void }>,
   stopCalls: [] as Array<{ arg: unknown; stateBeforeStop: string }>,
@@ -66,7 +67,9 @@ vi.mock('tone', () => {
 
   const transport = {
     PPQ: 192,
-    ticks: 0,
+    get ticks() {
+      return mockState.transportTicks;
+    },
     bpm: { value: 60 },
     get state() {
       return mockState.transportState;
@@ -96,7 +99,7 @@ vi.mock('tone', () => {
     pause: vi.fn(() => {
       mockState.transportState = 'paused';
     }),
-    getTicksAtTime: vi.fn(() => 0),
+    getTicksAtTime: vi.fn(() => mockState.transportTicks),
   };
 
   const draw = {
@@ -147,11 +150,12 @@ vi.mock('tone', () => {
   };
 });
 
-import { ScoreAudioPlayer } from '../audioPlayer';
+import { getTransportQuarterBpm, ScoreAudioPlayer } from '../audioPlayer';
 
 describe('ScoreAudioPlayer 預備拍與重啟時序防護', () => {
   beforeEach(() => {
     mockState.now = 1.0;
+    mockState.transportTicks = 0;
     mockState.transportState = 'stopped';
     mockState.scheduled = [];
     mockState.stopCalls = [];
@@ -336,5 +340,313 @@ describe('ScoreAudioPlayer 預備拍與重啟時序防護', () => {
     mockState.metronomeTriggers = [];
     clock.callback(2.0);
     expect(mockState.metronomeTriggers.length).toBe(0);
+  });
+
+  it('6/8 複拍子可切換「細分節拍器拍點」：影響預備拍拍數、正式演奏拍點與獨立節拍器頻率', async () => {
+    const score = generateScore({
+      instrument: 'piano',
+      level: 2,
+      timeSignature: '6/8',
+      keySignature: 'C',
+      mode: 'major',
+      measureCount: 4,
+      seed: 6868,
+    });
+
+    const player = new ScoreAudioPlayer();
+    const countInLog: Array<{ beat: number; total: number }> = [];
+    player.setCallbacks({
+      onCountInBeat: (beat, total) => {
+        if (beat !== null) countInLog.push({ beat, total });
+      },
+    });
+    player.loadScore(score, {
+      bpm: 60, // ♩. = 60 => 每秒 1 個附點大拍、3 個八分細分拍
+      pitchSoundEnabled: true,
+      metronomeEnabled: true,
+      subdivideMetronomeBeat: true,
+      countInEnabled: true,
+      loopEnabled: false,
+    });
+
+    // 1. 獨立節拍器：細分開啟 = 3 Hz（重音 0, 3）；關閉細分即時變為 1 Hz（重音 0）
+    await player.toggleStandaloneMetronome();
+    const clock = mockState.standaloneClockInstances[0];
+    expect(clock.frequency.value).toBeCloseTo(3, 5);
+
+    for (let i = 0; i < 6; i += 1) {
+      clock.callback(1.0 + i * 0.33);
+    }
+    expect(mockState.metronomeTriggers.map((t) => t.note)).toEqual([
+      'C6',
+      'G5',
+      'G5',
+      'C6',
+      'G5',
+      'G5',
+    ]);
+
+    mockState.metronomeTriggers = [];
+    player.setSubdivideMetronomeBeat(false);
+    expect(clock.frequency.value).toBeCloseTo(1, 5);
+    clock.callback(3.0);
+    clock.callback(4.0);
+    expect(mockState.metronomeTriggers.map((t) => t.note)).toEqual(['C6', 'G5']);
+
+    // 2. 關閉細分後開播：6/8 僅有兩大拍，故給予 2 小節（共 4 大拍）預備拍（0i, 288i, 576i, 864i）
+    mockState.metronomeTriggers = [];
+    mockState.now = 5.0;
+    await player.play();
+
+    const startTime = mockState.startCalls[0].time;
+    const countInBeat1 = mockState.scheduled.find((s) => s.tickStr === '0i');
+    const countInBeat2 = mockState.scheduled.find((s) => s.tickStr === '288i');
+    const countInBeat3 = mockState.scheduled.find((s) => s.tickStr === '576i');
+    const countInBeat4 = mockState.scheduled.find((s) => s.tickStr === '864i');
+    // 預備拍第 2 個八分音符位置（96i）不應存在預備拍事件
+    const countInSub = mockState.scheduled.find((s) => s.tickStr === '96i');
+    expect(countInBeat1).toBeDefined();
+    expect(countInBeat2).toBeDefined();
+    expect(countInBeat3).toBeDefined();
+    expect(countInBeat4).toBeDefined();
+    expect(countInSub).toBeUndefined();
+
+    countInBeat1!.cb(startTime);
+    countInBeat2!.cb(startTime + 1.0);
+    countInBeat3!.cb(startTime + 2.0);
+    countInBeat4!.cb(startTime + 3.0);
+    expect(countInLog).toEqual([
+      { beat: 1, total: 4 },
+      { beat: 2, total: 4 },
+      { beat: 3, total: 4 },
+      { beat: 4, total: 4 },
+    ]);
+    expect(mockState.metronomeTriggers.map((t) => t.note)).toEqual([
+      'C6',
+      'G5',
+      'C6',
+      'G5',
+    ]);
+
+    // 正式演奏第 1 小節從 2 小節預備拍之後（72 units = 1152i）開始，每八分音符間隔 96i；未細分時僅 1152i (C6) 與 1440i (G5) 發聲
+    mockState.metronomeTriggers = [];
+    const m1Ticks = ['1152i', '1248i', '1344i', '1440i', '1536i', '1632i'];
+    for (let i = 0; i < m1Ticks.length; i += 1) {
+      const ev = mockState.scheduled.find((s) => s.tickStr === m1Ticks[i]);
+      ev?.cb(startTime + 4.0 + i * 0.33);
+    }
+    expect(mockState.metronomeTriggers.map((t) => t.note)).toEqual(['C6', 'G5']);
+
+    // 播放中途即時開啟細分：第 2 小節（1728i 起）立刻改為 6 響（C6, G5, G5, C6, G5, G5）
+    mockState.metronomeTriggers = [];
+    player.setSubdivideMetronomeBeat(true);
+    const m2Ticks = ['1728i', '1824i', '1920i', '2016i', '2112i', '2208i'];
+    for (let i = 0; i < m2Ticks.length; i += 1) {
+      const ev = mockState.scheduled.find((s) => s.tickStr === m2Ticks[i]);
+      ev?.cb(startTime + 6.0 + i * 0.33);
+    }
+    expect(mockState.metronomeTriggers.map((t) => t.note)).toEqual([
+      'C6',
+      'G5',
+      'G5',
+      'C6',
+      'G5',
+      'G5',
+    ]);
+  });
+
+  it('2/4 拍（兩大拍）自動給予 2 小節共 4 拍預備拍，並於 2 小節後準時進入第 1 小節', async () => {
+    const score = generateScore({
+      instrument: 'piano',
+      level: 1,
+      timeSignature: '2/4',
+      keySignature: 'C',
+      mode: 'major',
+      measureCount: 4,
+      seed: 2424,
+    });
+
+    const player = new ScoreAudioPlayer();
+    const countInLog: Array<{ beat: number; total: number }> = [];
+    player.setCallbacks({
+      onCountInBeat: (beat, total) => {
+        if (beat !== null) countInLog.push({ beat, total });
+      },
+    });
+    player.loadScore(score, {
+      bpm: 120,
+      pitchSoundEnabled: true,
+      metronomeEnabled: true,
+      countInEnabled: true,
+      loopEnabled: false,
+    });
+
+    await player.play();
+    const startTime = mockState.startCalls[0].time;
+
+    // 2/4 兩小節預備拍：4 拍分別位於 0i, 192i, 384i, 576i（每小節 2 拍：C6, G5, C6, G5）
+    const beatTicks = ['0i', '192i', '384i', '576i'];
+    for (let i = 0; i < beatTicks.length; i += 1) {
+      const ev = mockState.scheduled.find((s) => s.tickStr === beatTicks[i]);
+      expect(ev).toBeDefined();
+      ev!.cb(startTime + i * 0.5);
+    }
+
+    expect(countInLog).toEqual([
+      { beat: 1, total: 4 },
+      { beat: 2, total: 4 },
+      { beat: 3, total: 4 },
+      { beat: 4, total: 4 },
+    ]);
+    expect(mockState.metronomeTriggers.map((t) => t.note)).toEqual([
+      'C6',
+      'G5',
+      'C6',
+      'G5',
+    ]);
+
+    // 結束時間點應為 (2 小節預備拍 + 4 小節樂譜) * 24 units = 144 units = 2304i
+    const endEvent = mockState.scheduled.find((s) => s.tickStr === '2304i');
+    expect(endEvent).toBeDefined();
+  });
+
+  it('7/8 與 5/8 採 ♩=BPM 速度基準、2 小節預備拍，並支援不等長拍群大拍 vs 八分細分節拍器切換', async () => {
+    // 1. 速度基準驗證：7/8 與 5/8 以 ♩=BPM（12 units）計算，80 BPM 下每八分 0.375s、7/8 每小節 2.625s
+    expect(getTransportQuarterBpm(80, '7/8')).toBe(80);
+    expect(getTransportQuarterBpm(80, '5/8')).toBe(80);
+    expect((42 / 12) * (60 / getTransportQuarterBpm(80, '7/8'))).toBeCloseTo(2.625, 5);
+    expect((6 / 12) * (60 / getTransportQuarterBpm(80, '7/8'))).toBeCloseTo(0.375, 5);
+
+    const baseScore = generateScore({
+      instrument: 'piano',
+      level: 2,
+      timeSignature: '7/8',
+      keySignature: 'C',
+      mode: 'major',
+      measureCount: 4,
+      seed: 7878,
+    });
+    // 鎖定 3+2+2 分組以精確驗證不等長大拍 [0, 18, 30] units
+    const score = { ...baseScore, beatGrouping: [3, 2, 2] as const };
+
+    const player = new ScoreAudioPlayer();
+    const countInLog: Array<{ beat: number; total: number }> = [];
+    const beatAnchorsInM1: number[] = [];
+    player.setCallbacks({
+      onCountInBeat: (beat, total) => {
+        if (beat !== null) countInLog.push({ beat, total });
+      },
+      onCursorUpdate: (c) => {
+        if (c && !c.isStandby && c.measureIndex === 0 && c.isBeatAnchor) {
+          beatAnchorsInM1.push(c.unitInMeasure);
+        }
+      },
+    });
+    player.loadScore(score, {
+      bpm: 80,
+      pitchSoundEnabled: true,
+      metronomeEnabled: true,
+      subdivideMetronomeBeat: false,
+      countInEnabled: true,
+      loopEnabled: false,
+    });
+
+    // 2. 獨立節拍器（Tone.Clock）：恆為八分音符頻率 (80/60)*2 = 2.6667 Hz；未細分僅於 0, 3, 5 格發聲（C6, G5, G5）
+    await player.toggleStandaloneMetronome();
+    const clock = mockState.standaloneClockInstances[0];
+    expect(clock.frequency.value).toBeCloseTo((80 / 60) * 2, 5);
+
+    for (let i = 0; i < 7; i += 1) {
+      clock.callback(1.0 + i * 0.375);
+    }
+    expect(mockState.metronomeTriggers.map((t) => t.note)).toEqual(['C6', 'G5', 'G5']);
+
+    // 切換為開啟細分：維持八分頻率不變，7 個八分音符皆發聲，於 0, 3, 5 格給重音 C6
+    mockState.metronomeTriggers = [];
+    player.setSubdivideMetronomeBeat(true);
+    expect(clock.frequency.value).toBeCloseTo((80 / 60) * 2, 5);
+    for (let i = 0; i < 7; i += 1) {
+      clock.callback(4.0 + i * 0.375);
+    }
+    expect(mockState.metronomeTriggers.map((t) => t.note)).toEqual([
+      'C6',
+      'G5',
+      'G5',
+      'C6',
+      'G5',
+      'C6',
+      'G5',
+    ]);
+
+    // 3. 切回未細分後開播：2 小節預備拍共 6 響，位於 [0, 18, 30, 42, 60, 72] units -> [0i, 288i, 480i, 672i, 960i, 1152i]
+    player.setSubdivideMetronomeBeat(false);
+    mockState.metronomeTriggers = [];
+    mockState.now = 8.0;
+    await player.play();
+
+    const startTime = mockState.startCalls[0].time;
+    const expectedCountInTicks = ['0i', '288i', '480i', '672i', '960i', '1152i'];
+    for (let i = 0; i < expectedCountInTicks.length; i += 1) {
+      const ev = mockState.scheduled.find((s) => s.tickStr === expectedCountInTicks[i]);
+      expect(ev).toBeDefined();
+      ev!.cb(startTime + i * 0.75);
+    }
+    // 第 2 個八分音符位置（96i）不應有預備拍
+    expect(mockState.scheduled.find((s) => s.tickStr === '96i')).toBeUndefined();
+
+    expect(countInLog).toEqual([
+      { beat: 1, total: 6 },
+      { beat: 2, total: 6 },
+      { beat: 3, total: 6 },
+      { beat: 4, total: 6 },
+      { beat: 5, total: 6 },
+      { beat: 6, total: 6 },
+    ]);
+    expect(mockState.metronomeTriggers.map((t) => t.note)).toEqual([
+      'C6',
+      'G5',
+      'G5',
+      'C6',
+      'G5',
+      'G5',
+    ]);
+
+    // 4. 驗證 getContinuousGlobalUnit() 2 小節預備拍偏移（84 units = 1344i）
+    mockState.transportTicks = 0;
+    expect(player.getContinuousGlobalUnit()).toBeCloseTo(-84, 5);
+    mockState.transportTicks = 1344;
+    expect(player.getContinuousGlobalUnit()).toBeCloseTo(0, 5);
+
+    // 5. 正式演奏第 1 小節（84 units = 1344i 起，每八分 96i）：未細分僅 0, 3, 5 格發聲（C6, G5, G5）
+    mockState.metronomeTriggers = [];
+    const m1StartTick = 1344;
+    for (let i = 0; i < 7; i += 1) {
+      const tickStr = `${m1StartTick + i * 96}i`;
+      for (const ev of mockState.scheduled.filter((s) => s.tickStr === tickStr)) {
+        ev.cb(startTime + 5.25 + i * 0.375);
+      }
+    }
+    expect(mockState.metronomeTriggers.map((t) => t.note)).toEqual(['C6', 'G5', 'G5']);
+    // 驗證每拍定格大拍錨點精準對應 3+2+2（0, 18, 30 units），而非 +12 切割
+    expect(beatAnchorsInM1).toEqual([0, 18, 30]);
+
+    // 6. 播放中途開啟細分：第 2 小節（126 units = 2016i 起）立即改為 7 響且拍群起點給重音
+    mockState.metronomeTriggers = [];
+    player.setSubdivideMetronomeBeat(true);
+    const m2StartTick = 2016;
+    for (let i = 0; i < 7; i += 1) {
+      const tickStr = `${m2StartTick + i * 96}i`;
+      const metroEv = mockState.scheduled.find((s) => s.tickStr === tickStr);
+      metroEv?.cb(startTime + 8.0 + i * 0.375);
+    }
+    expect(mockState.metronomeTriggers.map((t) => t.note)).toEqual([
+      'C6',
+      'G5',
+      'G5',
+      'C6',
+      'G5',
+      'C6',
+      'G5',
+    ]);
   });
 });

@@ -5,13 +5,13 @@
  * 負責：
  * 1. 橋接 ScoreAudioPlayer 與 Zustand Store 的即時播放回呼
  * 2. 管理視奏挑戰模式的倒數讀譜計時器與倒數歸零自動開彈
- * 3. 監聽全域鍵盤快捷鍵（Space 播放／暫停、N 下一題、R 重頭播放）
+ * 3. 監聽全域鍵盤快捷鍵（Space 播放／停止、T 給起音、N 下一題）
  */
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Keyboard, Music2 } from 'lucide-react';
+import { CheckCircle2, Keyboard, Music2, X } from 'lucide-react';
 import type { ScoreEvent, VocalPartId, VoiceId } from '@/engine/types';
-import { VOCAL_PARTS } from '@/engine/musicTheory';
+import { formatAccidentalGlyph, VOCAL_PARTS } from '@/engine/musicTheory';
 import { getScoreAudioPlayer } from '@/engine/audioPlayer';
 import {
   clampBpm,
@@ -31,6 +31,7 @@ export function PracticeStudio() {
     cursorMode,
     scoreZoom,
     noteAnnotation,
+    showMeasureNumbers,
     showHarmonyHints,
     disappearingMeasures,
     satbMixer,
@@ -45,11 +46,11 @@ export function PracticeStudio() {
     setBpm,
     setPitchSoundEnabled,
     setMetronomeEnabled,
+    setSubdivideMetronomeBeat,
     setCountInEnabled,
     setLoopEnabled,
     toggleSatbMute,
     toggleSatbFocus,
-    resetSatbMixer,
     setChallengeMode,
     setChallengePhase,
     setStudyRemainingSec,
@@ -61,9 +62,11 @@ export function PracticeStudio() {
   const playerRef = useRef<ReturnType<typeof getScoreAudioPlayer> | null>(null);
   const previewTimerRef = useRef<number | null>(null);
   const tunerTimerRef = useRef<number | null>(null);
+  const seedAlertTimerRef = useRef<number | null>(null);
 
   const [previewedEventId, setPreviewedEventId] = useState<string | null>(null);
   const [pitchToast, setPitchToast] = useState<string | null>(null);
+  const [seedAlert, setSeedAlert] = useState<{ seed: number } | null>(null);
   const [isTunerPlaying, setIsTunerPlaying] = useState<boolean>(false);
   const [isStandaloneMetronomePlaying, setIsStandaloneMetronomePlaying] =
     useState<boolean>(false);
@@ -114,6 +117,7 @@ export function PracticeStudio() {
       bpm: st.bpm,
       pitchSoundEnabled: st.pitchSoundEnabled,
       metronomeEnabled: st.metronomeEnabled,
+      subdivideMetronomeBeat: st.subdivideMetronomeBeat,
       countInEnabled: st.countInEnabled,
       loopEnabled: st.loopEnabled,
     });
@@ -152,7 +156,7 @@ export function PracticeStudio() {
     setStudyRemainingSec,
   ]);
 
-  // 動作處理函式
+  // 動作處理函式：播放／停止切換（播放中按下即停止並重置游標，再次按下從頭播放）
   const handleTogglePlay = useCallback(async () => {
     const st = usePracticeStore.getState();
     if (st.challengeMode && st.challengePhase === 'studying') {
@@ -161,23 +165,18 @@ export function PracticeStudio() {
       await playerRef.current?.play();
       return;
     }
-    await playerRef.current?.togglePlayPause();
-  }, []);
-
-  const handleReplay = useCallback(async () => {
-    const st = usePracticeStore.getState();
-    if (st.challengeMode) {
-      st.setChallengePhase('playing');
+    if (st.playbackStatus === 'playing' || st.playbackStatus === 'count-in') {
+      playerRef.current?.stop();
+      if (st.challengeMode) {
+        st.setChallengePhase('idle');
+      }
+      return;
     }
-    await playerRef.current?.replay();
-  }, []);
-
-  const handleStop = useCallback(() => {
-    playerRef.current?.stop();
-    const st = usePracticeStore.getState();
-    if (st.challengeMode) {
-      st.setChallengePhase('idle');
+    if (st.playbackStatus === 'paused') {
+      await playerRef.current?.replay();
+      return;
     }
+    await playerRef.current?.play();
   }, []);
 
   const handleNextScore = useCallback(async () => {
@@ -220,6 +219,12 @@ export function PracticeStudio() {
     playerRef.current?.setMetronomeEnabled(next);
   }, [setMetronomeEnabled]);
 
+  const handleToggleSubdivideMetronomeBeat = useCallback(() => {
+    const next = !usePracticeStore.getState().subdivideMetronomeBeat;
+    setSubdivideMetronomeBeat(next);
+    playerRef.current?.setSubdivideMetronomeBeat(next);
+  }, [setSubdivideMetronomeBeat]);
+
   const handleToggleCountIn = useCallback(() => {
     const next = !usePracticeStore.getState().countInEnabled;
     setCountInEnabled(next);
@@ -256,11 +261,6 @@ export function PracticeStudio() {
     },
     [toggleSatbFocus]
   );
-
-  const handleResetSatbMixer = useCallback(() => {
-    const next = resetSatbMixer();
-    playerRef.current?.setSatbMixer(next);
-  }, [resetSatbMixer]);
 
   // 給起音按鈕（快捷鍵 T）：依選擇之起音模式播放主音／主和弦／開場首音
   const handlePlayTunerHint = useCallback(async () => {
@@ -299,10 +299,7 @@ export function PracticeStudio() {
       await playerRef.current.previewNotes(toneNotes, 0.72, 0.85);
 
       const pitchNames = event.pitches
-        .map(
-          (p) =>
-            `${p.step}${p.accidental === '#' ? '♯' : p.accidental === 'b' ? '♭' : ''}${p.octave}`
-        )
+        .map((p) => `${p.step}${formatAccidentalGlyph(p.accidental)}${p.octave}`)
         .join(' · ');
 
       const voicePrefix =
@@ -327,6 +324,36 @@ export function PracticeStudio() {
     []
   );
 
+  // 複製本題 Seed 至剪貼簿，並於右上角顯示包含複製訊息與數字的 Alert
+  const handleCopySeed = useCallback(async (seed: number) => {
+    const seedText = String(seed);
+    try {
+      await navigator.clipboard.writeText(seedText);
+    } catch {
+      // 若瀏覽器環境未開放 Clipboard API，改以暫存 textarea 嘗試複製
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = seedText;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        // 忽略無法存取剪貼簿之環境，仍顯示 Seed Alert 方便檢視
+      }
+    }
+
+    setSeedAlert({ seed });
+    if (seedAlertTimerRef.current !== null) {
+      window.clearTimeout(seedAlertTimerRef.current);
+    }
+    seedAlertTimerRef.current = window.setTimeout(() => {
+      setSeedAlert(null);
+    }, 3000);
+  }, []);
+
   // 卸載時清理計時器
   useEffect(() => {
     return () => {
@@ -335,6 +362,9 @@ export function PracticeStudio() {
       }
       if (tunerTimerRef.current !== null) {
         window.clearTimeout(tunerTimerRef.current);
+      }
+      if (seedAlertTimerRef.current !== null) {
+        window.clearTimeout(seedAlertTimerRef.current);
       }
     };
   }, []);
@@ -346,7 +376,7 @@ export function PracticeStudio() {
     }
   }, [studyDurationSec]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 4. 全域鍵盤快捷鍵：Space 播放/暫停、N 下一題、R 重頭播放
+  // 4. 全域鍵盤快捷鍵：Space 播放/停止、T 給起音、N 下一題
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
@@ -375,9 +405,6 @@ export function PracticeStudio() {
       } else if (e.key === 'n' || e.key === 'N') {
         e.preventDefault();
         void handleNextScore();
-      } else if (e.key === 'r' || e.key === 'R') {
-        e.preventDefault();
-        void handleReplay();
       } else if (e.key === 't' || e.key === 'T') {
         e.preventDefault();
         void handlePlayTunerHint();
@@ -386,7 +413,7 @@ export function PracticeStudio() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleTogglePlay, handleNextScore, handleReplay, handlePlayTunerHint]);
+  }, [handleTogglePlay, handleNextScore, handlePlayTunerHint]);
 
   if (!currentScore) {
     return null;
@@ -394,52 +421,89 @@ export function PracticeStudio() {
 
   return (
     <div className="flex min-h-screen w-full flex-col bg-white">
-      {/* 全寬貼頂雙層練習工具列 */}
+      {/* 全寬貼頂單層練習工具列（SATB 模式下自動附帶第二層混音列） */}
       <PracticeToolbar
         onTogglePlay={() => void handleTogglePlay()}
-        onReplay={() => void handleReplay()}
-        onStop={handleStop}
         onPlayTunerHint={() => void handlePlayTunerHint()}
         onNextScore={() => void handleNextScore()}
+        onCopySeed={(seed) => void handleCopySeed(seed)}
         onBackToWizard={handleBackToWizard}
         onBpmChange={handleBpmChange}
         onTogglePitchSound={handleTogglePitchSound}
         onToggleMetronome={handleToggleMetronome}
+        onToggleSubdivideMetronomeBeat={handleToggleSubdivideMetronomeBeat}
         onToggleCountIn={handleToggleCountIn}
         onToggleLoop={handleToggleLoop}
         onToggleStandaloneMetronome={() => void handleToggleStandaloneMetronome()}
         onToggleSatbMute={handleToggleSatbMute}
         onToggleSatbFocus={handleToggleSatbFocus}
-        onResetSatbMixer={handleResetSatbMixer}
         isTunerPlaying={isTunerPlaying}
         isStandaloneMetronomePlaying={isStandaloneMetronomePlaying}
       />
 
-      {/* 全寬無框五線譜主畫布（含右上角不遮擋工具列之 absolute 試聽提示與狀態橫幅） */}
+      {/* 全寬無框五線譜主畫布（含右上角不遮擋工具列之 absolute 提示與 Alert） */}
       <div className="relative flex w-full flex-1 flex-col">
-        {/* 給起音／點擊音符即時試聽音高浮動提示（absolute 定位於畫布右上角，不擠動排版亦不遮擋頂部工具列） */}
-        {pitchToast && (
-          <div
-            role="status"
-            data-testid="pitch-toast"
-            className="pointer-events-none absolute top-3 right-5 z-40 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/95 px-4 py-2 text-xs font-semibold text-emerald-900 shadow-md backdrop-blur-xs"
-          >
-            <Music2 className="h-3.5 w-3.5 text-emerald-600" />
-            <span>{pitchToast}</span>
+        {/* 右上角浮動 Alert／提示區（不擠動排版亦不遮擋頂部工具列） */}
+        {(seedAlert || pitchToast) && (
+          <div className="pointer-events-none absolute top-3 right-3 z-40 flex max-w-[calc(100vw-24px)] flex-col items-end gap-2 sm:right-5">
+            {seedAlert && (
+              <div
+                role="alert"
+                data-testid="seed-copy-alert"
+                className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-emerald-200 bg-emerald-50/95 px-4 py-2.5 text-xs font-semibold text-emerald-950 shadow-md backdrop-blur-xs"
+              >
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                <span>
+                  已複製 Seed 編號：
+                  <span className="font-mono font-bold text-emerald-800">
+                    {seedAlert.seed}
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  aria-label="關閉複製 Seed 提示"
+                  onClick={() => {
+                    if (seedAlertTimerRef.current !== null) {
+                      window.clearTimeout(seedAlertTimerRef.current);
+                    }
+                    setSeedAlert(null);
+                  }}
+                  className="ml-1 rounded-md p-0.5 text-emerald-700/70 transition-colors hover:bg-emerald-100 hover:text-emerald-950"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {pitchToast && (
+              <div
+                role="status"
+                data-testid="pitch-toast"
+                className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/95 px-4 py-2 text-xs font-semibold text-emerald-900 shadow-md backdrop-blur-xs"
+              >
+                <Music2 className="h-3.5 w-3.5 text-emerald-600" />
+                <span>{pitchToast}</span>
+              </div>
+            )}
           </div>
         )}
 
-        {/* 視奏挑戰倒數 / 預備拍視覺指示 / 播放進度列（僅於需要時顯示，閒置不佔高度） */}
-        <div className="mx-auto w-full max-w-5xl px-4 pt-3 empty:hidden sm:px-6">
-          <ChallengeBanner
-            onSkipCountdownAndPlay={() => void handleTogglePlay()}
-            onCancelChallenge={handleCancelChallenge}
-            onNextScore={() => void handleNextScore()}
-          />
+        {/* 視奏挑戰倒數 / 預備拍視覺指示 / 播放進度列專屬預留區（固定高度，顯示與切換狀態時絕不擠動五線譜位置） */}
+        <div
+          data-testid="status-banner-slot"
+          className="mx-auto flex h-[72px] w-full max-w-5xl shrink-0 items-center px-3 py-1.5 sm:h-[88px] sm:px-6 sm:py-2"
+        >
+          <div className="w-full">
+            <ChallengeBanner
+              onSkipCountdownAndPlay={() => void handleTogglePlay()}
+              onCancelChallenge={handleCancelChallenge}
+              onNextScore={() => void handleNextScore()}
+            />
+          </div>
         </div>
 
-        {/* 開闊純白五線譜主畫布 */}
-        <div className="w-full flex-1 px-2 py-6 sm:px-6 sm:py-10">
+        {/* 開闊純白五線譜主畫布（上方已由固定高度預留區提供留白，維持穩定視線基準） */}
+        <div className="w-full flex-1 px-2 pt-1 pb-6 sm:px-6 sm:pt-2 sm:pb-10">
           <ScoreRenderer
             score={currentScore}
             cursor={cursor}
@@ -447,6 +511,7 @@ export function PracticeStudio() {
             cursorMode={cursorMode}
             zoom={scoreZoom}
             noteAnnotation={noteAnnotation}
+            showMeasureNumbers={showMeasureNumbers}
             disappearingMeasures={disappearingMeasures}
             showHarmonyHints={showHarmonyHints}
             satbMixer={satbMixer}
@@ -456,41 +521,37 @@ export function PracticeStudio() {
         </div>
       </div>
 
-      {/* 極簡底部鍵盤快捷鍵速查列 */}
-      <footer className="w-full border-t border-slate-100 bg-slate-50/50 px-4 py-2 text-[11px] text-slate-400 sm:px-6">
+      {/* 極簡底部鍵盤快捷鍵速查列（手機端精簡為點擊試聽提示） */}
+      <footer className="w-full border-t border-slate-100 bg-slate-50/50 px-3 py-2 text-[11px] text-slate-400 sm:px-6">
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="inline-flex items-center gap-1 font-semibold text-slate-500">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="hidden items-center gap-1 font-semibold text-slate-500 md:inline-flex">
               <Keyboard className="h-3.5 w-3.5" />
               快捷鍵：
             </span>
-            <span className="inline-flex items-center gap-1">
+            <span className="hidden items-center gap-1 md:inline-flex">
               <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
                 Space
               </kbd>
-              播放 / 暫停
+              播放 / 停止
             </span>
-            <span className="inline-flex items-center gap-1">
+            <span className="hidden items-center gap-1 md:inline-flex">
               <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
                 T
               </kbd>
               給起音
             </span>
-            <span className="inline-flex items-center gap-1">
+            <span className="hidden items-center gap-1 md:inline-flex">
               <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
                 N
               </kbd>
               下一題
             </span>
-            <span className="inline-flex items-center gap-1">
-              <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-600">
-                R
-              </kbd>
-              重頭播放
+            <span className="text-emerald-600/90">
+              <span className="hidden md:inline">· </span>點擊五線譜音符可試聽音高
             </span>
-            <span className="text-emerald-600/90">· 點擊五線譜音符可試聽音高</span>
           </div>
-          <span className="text-[11px] text-slate-400">
+          <span className="hidden text-[11px] text-slate-400 sm:inline">
             SightRead Studio · VexFlow 4 SVG + Tone.js Transport
           </span>
         </div>

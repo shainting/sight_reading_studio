@@ -19,6 +19,9 @@ import {
 } from './types';
 import {
   buildTunerHintPlan,
+  getCountInMeasures,
+  getMainBeatUnitsInMeasure,
+  getMetronomePattern,
   TIME_SIGNATURES,
   type TunerHintPlan,
 } from './musicTheory';
@@ -43,6 +46,8 @@ export interface AudioPlaybackOptions {
   bpm: number;
   pitchSoundEnabled: boolean;
   metronomeEnabled: boolean;
+  /** 複拍子（如 6/8）是否細分節拍器拍點（true = 每八分音符一響；false = 僅附點大拍） */
+  subdivideMetronomeBeat?: boolean;
   countInEnabled: boolean;
   loopEnabled: boolean;
 }
@@ -57,15 +62,18 @@ export interface AudioPlaybackCallbacks {
 
 /**
  * 依據拍號計算 Tone.Transport 的等效四分音符 BPM
- * - 單拍子（4/4, 3/4, 2/4）：BPM 即為四分音符速度
- * - 複拍子（6/8）：使用者設定之 BPM 為附點四分大拍速度（1.5 個四分音符），因此等效四分 BPM = bpm * 1.5
+ * - 四分基底（2/4, 3/4, 4/4, 5/4, 6/4）與不規則八分拍（5/8, 7/8）：tempoBeatUnits = 12（♩=BPM）=> 等效四分 BPM = bpm
+ * - 二分基底（2/2, 3/2, 4/2）：tempoBeatUnits = 24（𝅗𝅥=BPM）=> 等效四分 BPM = bpm * 2
+ * - 八分複拍子（6/8, 9/8, 12/8）：tempoBeatUnits = 18（♩.=BPM）=> 等效四分 BPM = bpm * 1.5
+ * - 八分單拍子（3/8）：tempoBeatUnits = 6（♪=BPM）=> 等效四分 BPM = bpm * 0.5
  */
 export function getTransportQuarterBpm(
   bpm: number,
   timeSignature: TimeSignatureId
 ): number {
   const clamped = Math.max(30, Math.min(300, bpm));
-  return TIME_SIGNATURES[timeSignature].isCompound ? clamped * 1.5 : clamped;
+  const tsSpec = TIME_SIGNATURES[timeSignature];
+  return clamped * (tsSpec.tempoBeatUnits / UNITS_PER_QUARTER);
 }
 
 /**
@@ -97,6 +105,7 @@ export class ScoreAudioPlayer {
   private bpm = 60;
   private pitchSoundEnabled = true;
   private metronomeEnabled = true;
+  private subdivideMetronomeBeat = false;
   private countInEnabled = true;
   private loopEnabled = false;
   private satbMixer: SatbMixerState = {
@@ -138,17 +147,22 @@ export class ScoreAudioPlayer {
   }
 
   /**
-   * 計算獨立節拍器在目前 BPM 與拍號下的每秒敲擊頻率（Hz）
+   * 計算獨立節拍器在目前 BPM、拍號與細分設定下的底層脈動頻率（Hz）
+   * - 5/8 與 7/8 固定以八分音符頻率驅動，未細分時僅於拍群起點觸發發聲以支援不等長大拍
    */
   private getStandaloneClickFrequencyHz(): number {
     const timeSignature: TimeSignatureId =
       this.score?.config.timeSignature ?? '4/4';
     const tsSpec = TIME_SIGNATURES[timeSignature];
+    const pattern = getMetronomePattern(
+      timeSignature,
+      this.subdivideMetronomeBeat,
+      this.score?.beatGrouping
+    );
     const quarterBpm = getTransportQuarterBpm(this.bpm, timeSignature);
     const quartersPerMeasure = tsSpec.unitsPerMeasure / UNITS_PER_QUARTER;
-    const clicksPerQuarter =
-      tsSpec.metronomeClicksPerMeasure / quartersPerMeasure;
-    return (quarterBpm / 60) * clicksPerQuarter;
+    const gridStepsPerQuarter = pattern.gridStepsPerMeasure / quartersPerMeasure;
+    return (quarterBpm / 60) * gridStepsPerQuarter;
   }
 
   /**
@@ -167,11 +181,15 @@ export class ScoreAudioPlayer {
       this.standaloneClock = new Tone.Clock((time) => {
         if (!this.standaloneMetronomeActive) return;
         const tsId: TimeSignatureId = this.score?.config.timeSignature ?? '4/4';
-        const tsSpec = TIME_SIGNATURES[tsId];
-        const clickIdx =
-          this.standaloneClickIndex % tsSpec.metronomeClicksPerMeasure;
+        const pattern = getMetronomePattern(
+          tsId,
+          this.subdivideMetronomeBeat,
+          this.score?.beatGrouping
+        );
+        const stepIdx = this.standaloneClickIndex % pattern.gridStepsPerMeasure;
         this.standaloneClickIndex += 1;
-        const isAccent = tsSpec.accentClickIndices.includes(clickIdx);
+        if (!pattern.activeGridSteps.includes(stepIdx)) return;
+        const isAccent = pattern.accentGridSteps.includes(stepIdx);
         try {
           this.metronomeSynth?.triggerAttackRelease(
             isAccent ? 'C6' : 'G5',
@@ -266,7 +284,10 @@ export class ScoreAudioPlayer {
       }
     }
     const totalTransportUnits = (currentTicks / ppq) * UNITS_PER_QUARTER;
-    const offsetUnits = this.countInEnabled ? this.score.unitsPerMeasure : 0;
+    const countInMeasures = getCountInMeasures(this.score.config.timeSignature);
+    const offsetUnits = this.countInEnabled
+      ? this.score.unitsPerMeasure * countInMeasures
+      : 0;
     return totalTransportUnits - offsetUnits;
   }
 
@@ -287,6 +308,9 @@ export class ScoreAudioPlayer {
     }
     if (options?.metronomeEnabled !== undefined) {
       this.metronomeEnabled = options.metronomeEnabled;
+    }
+    if (options?.subdivideMetronomeBeat !== undefined) {
+      this.subdivideMetronomeBeat = options.subdivideMetronomeBeat;
     }
     if (options?.countInEnabled !== undefined) {
       this.countInEnabled = options.countInEnabled;
@@ -519,9 +543,34 @@ export class ScoreAudioPlayer {
     const transport = Tone.getTransport();
     transport.bpm.value = getTransportQuarterBpm(this.bpm, score.config.timeSignature);
 
-    const clickStepUnits = score.unitsPerMeasure / tsSpec.metronomeClicksPerMeasure;
-    const accentSet = new Set(tsSpec.accentClickIndices);
-    const offsetUnits = this.countInEnabled ? score.unitsPerMeasure : 0;
+    const subdividedPattern = getMetronomePattern(
+      score.config.timeSignature,
+      true,
+      score.beatGrouping
+    );
+    const unsubdividedPattern = getMetronomePattern(
+      score.config.timeSignature,
+      false,
+      score.beatGrouping
+    );
+    const clickStepUnits =
+      score.unitsPerMeasure / tsSpec.metronomeClicksPerMeasure;
+    const subdividedUnitSet = new Set(subdividedPattern.clickUnitsInMeasure);
+    const subdividedAccentUnitSet = new Set(
+      subdividedPattern.accentClickIndices.map(
+        (idx) => subdividedPattern.clickUnitsInMeasure[idx]
+      )
+    );
+    const unsubdividedUnitSet = new Set(unsubdividedPattern.clickUnitsInMeasure);
+    const unsubdividedAccentUnitSet = new Set(
+      unsubdividedPattern.accentClickIndices.map(
+        (idx) => unsubdividedPattern.clickUnitsInMeasure[idx]
+      )
+    );
+    const countInMeasures = getCountInMeasures(score.config.timeSignature);
+    const offsetUnits = this.countInEnabled
+      ? score.unitsPerMeasure * countInMeasures
+      : 0;
     const minValidTime = scheduledStartTime - 0.005;
 
     /**
@@ -553,61 +602,82 @@ export class ScoreAudioPlayer {
       }
     };
 
-    // 1. 預備拍（Count-in）：固定 1 小節，並於預備拍期間發出 standby 游標停靠於第 1 小節左緣
+    // 1. 預備拍（Count-in）：4/4・3/4 為 1 小節，2/4・2/2・6/8・5/8・7/8 為 2 小節；依 clickUnitsInMeasure 支援不等長拍群
+    const countInPattern = this.subdivideMetronomeBeat
+      ? subdividedPattern
+      : unsubdividedPattern;
+    const countInAccentSet = new Set(countInPattern.accentClickIndices);
+    const totalCountInClicks = countInPattern.clicksPerMeasure * countInMeasures;
+
     if (this.countInEnabled) {
-      for (let clickIdx = 0; clickIdx < tsSpec.metronomeClicksPerMeasure; clickIdx += 1) {
-        const unitPos = clickIdx * clickStepUnits;
-        const isAccent = accentSet.has(clickIdx);
-        const beatNum = clickIdx + 1;
+      for (let m = 0; m < countInMeasures; m += 1) {
+        for (let i = 0; i < countInPattern.clickUnitsInMeasure.length; i += 1) {
+          const unitPos =
+            m * score.unitsPerMeasure + countInPattern.clickUnitsInMeasure[i];
+          const isAccent = countInAccentSet.has(i);
+          const clickIdx = m * countInPattern.clicksPerMeasure + i;
+          const beatNum = clickIdx + 1;
 
-        scheduleGuarded(unitsToTicks(unitPos), (time) => {
-          // 預備拍固定發出節拍提示音以協助抓準進拍，不受正式播放節拍器靜音影響
-          safeTriggerMetronome(
-            isAccent ? 'C6' : 'G5',
-            time,
-            isAccent ? 0.9 : 0.55
-          );
-          Tone.getDraw().schedule(() => {
-            if (mySession !== this.sessionId || this.status !== 'count-in') return;
-            this.callbacks.onCountInBeat?.(beatNum, tsSpec.metronomeClicksPerMeasure);
-            if (clickIdx === 0) {
-              this.callbacks.onCursorUpdate?.({
-                measureIndex: 0,
-                globalUnit: -1,
-                unitInMeasure: 0,
-                isBeatAnchor: true,
-                isNoteAnchor: true,
-                isStandby: true,
-                activeEventIds: [],
-              });
-            }
-          }, time);
-        });
-      }
-    }
-
-    // 2. 節拍器（貫穿樂譜全部小節；觸發時動態讀取 metronomeEnabled，支援中途開關）
-    for (let m = 0; m < score.measures.length; m += 1) {
-      for (let clickIdx = 0; clickIdx < tsSpec.metronomeClicksPerMeasure; clickIdx += 1) {
-        const globalUnit = m * score.unitsPerMeasure + clickIdx * clickStepUnits;
-        const scheduledUnit = offsetUnits + globalUnit;
-        const isAccent = accentSet.has(clickIdx);
-
-        scheduleGuarded(unitsToTicks(scheduledUnit), (time) => {
-          if (this.metronomeEnabled) {
+          scheduleGuarded(unitsToTicks(unitPos), (time) => {
+            // 預備拍固定發出節拍提示音以協助抓準進拍，不受正式播放節拍器靜音影響
             safeTriggerMetronome(
               isAccent ? 'C6' : 'G5',
               time,
-              isAccent ? 0.72 : 0.42
+              isAccent ? 0.9 : 0.55
             );
-          }
+            Tone.getDraw().schedule(() => {
+              if (mySession !== this.sessionId || this.status !== 'count-in') return;
+              this.callbacks.onCountInBeat?.(beatNum, totalCountInClicks);
+              if (clickIdx === 0) {
+                this.callbacks.onCursorUpdate?.({
+                  measureIndex: 0,
+                  globalUnit: -1,
+                  unitInMeasure: 0,
+                  isBeatAnchor: true,
+                  isNoteAnchor: true,
+                  isStandby: true,
+                  activeEventIds: [],
+                });
+              }
+            }, time);
+          });
+        }
+      }
+    }
+
+    // 2. 節拍器（貫穿樂譜全部小節；觸發時動態讀取 metronomeEnabled 與 subdivideMetronomeBeat，支援複拍子與 5/8、7/8 中途即時切換）
+    for (let m = 0; m < score.measures.length; m += 1) {
+      for (let clickIdx = 0; clickIdx < tsSpec.metronomeClicksPerMeasure; clickIdx += 1) {
+        const unitInMeasure = clickIdx * clickStepUnits;
+        const globalUnit = m * score.unitsPerMeasure + unitInMeasure;
+        const scheduledUnit = offsetUnits + globalUnit;
+
+        scheduleGuarded(unitsToTicks(scheduledUnit), (time) => {
+          if (!this.metronomeEnabled) return;
+          const activeUnits = this.subdivideMetronomeBeat
+            ? subdividedUnitSet
+            : unsubdividedUnitSet;
+          if (!activeUnits.has(unitInMeasure)) return;
+          const isAccent = (
+            this.subdivideMetronomeBeat
+              ? subdividedAccentUnitSet
+              : unsubdividedAccentUnitSet
+          ).has(unitInMeasure);
+          safeTriggerMetronome(
+            isAccent ? 'C6' : 'G5',
+            time,
+            isAccent ? 0.72 : 0.42
+          );
         });
       }
     }
 
     // 3. 依 startUnitGlobal 聚合「音符事件點」與「大拍拍點」，同時支援「每拍移動」與「每音符移動」
-    // 大拍間隔單位：單拍子為四分音符（12 units），6/8 複拍子為附點四分音符一大拍（18 units）
-    const mainBeatStepUnits = tsSpec.isCompound ? 18 : UNITS_PER_QUARTER;
+    const mainBeatUnits = getMainBeatUnitsInMeasure(
+      score.config.timeSignature,
+      score.beatGrouping
+    );
+    const mainBeatUnitSet = new Set(mainBeatUnits);
 
     const cursorPointsByGlobalUnit = new Map<
       number,
@@ -620,13 +690,9 @@ export class ScoreAudioPlayer {
       }
     >();
 
-    // 3a. 先註冊每一小節的所有大拍拍點（確保長音跨拍時每拍仍準時觸發）
+    // 3a. 先註冊每一小節的所有大拍拍點（確保長音跨拍時每拍仍準時觸發；5/8 與 7/8 依 beatGrouping 起點切分）
     for (const measure of score.measures) {
-      for (
-        let unitInMeasure = 0;
-        unitInMeasure < score.unitsPerMeasure;
-        unitInMeasure += mainBeatStepUnits
-      ) {
+      for (const unitInMeasure of mainBeatUnits) {
         const globalUnit = measure.index * score.unitsPerMeasure + unitInMeasure;
         cursorPointsByGlobalUnit.set(globalUnit, {
           measureIndex: measure.index,
@@ -651,7 +717,7 @@ export class ScoreAudioPlayer {
             cursorPointsByGlobalUnit.set(ev.startUnitGlobal, {
               measureIndex: measure.index,
               unitInMeasure: ev.startUnitInMeasure,
-              isBeatAnchor: ev.startUnitInMeasure % mainBeatStepUnits === 0,
+              isBeatAnchor: mainBeatUnitSet.has(ev.startUnitInMeasure),
               isNoteAnchor: true,
               activeEventIds: [ev.id],
             });
@@ -729,7 +795,7 @@ export class ScoreAudioPlayer {
             return;
           }
           if (this.status === 'count-in') {
-            this.callbacks.onCountInBeat?.(null, tsSpec.metronomeClicksPerMeasure);
+            this.callbacks.onCountInBeat?.(null, totalCountInClicks);
             this.updateStatus('playing');
           }
           this.callbacks.onCursorUpdate?.({
@@ -758,7 +824,7 @@ export class ScoreAudioPlayer {
         this.resetTransportAndDraw();
         this.synth?.releaseAll();
         this.metronomeSynth?.releaseAll();
-        this.callbacks.onCountInBeat?.(null, tsSpec.metronomeClicksPerMeasure);
+        this.callbacks.onCountInBeat?.(null, totalCountInClicks);
         this.callbacks.onCursorUpdate?.(null);
         this.updateStatus('ended');
         this.callbacks.onComplete?.();
@@ -903,6 +969,20 @@ export class ScoreAudioPlayer {
     this.metronomeEnabled = enabled;
     if (!enabled && this.status === 'playing') {
       this.metronomeSynth?.releaseAll();
+    }
+  }
+
+  /**
+   * 即時開關複拍子（6/8 等）或不規則八分拍號（5/8, 7/8）細分節拍器拍點（播放途中與獨立節拍器皆即時生效；預備拍將於下次開播套用）
+   */
+  public setSubdivideMetronomeBeat(enabled: boolean): void {
+    this.subdivideMetronomeBeat = enabled;
+    if (this.standaloneClock && this.standaloneMetronomeActive) {
+      const nextFreq = this.getStandaloneClickFrequencyHz();
+      if (Math.abs(this.standaloneClock.frequency.value - nextFreq) > 1e-6) {
+        this.standaloneClickIndex = 0;
+        this.standaloneClock.frequency.value = nextFreq;
+      }
     }
   }
 

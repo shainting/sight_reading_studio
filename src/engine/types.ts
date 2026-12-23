@@ -15,14 +15,44 @@ export type InstrumentId =
 
 export type VocalPartId = 'soprano' | 'alto' | 'tenor' | 'bass';
 export type DifficultyLevel = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8;
-export type TimeSignatureId = '4/4' | '3/4' | '2/4' | '6/8';
+export type TimeSignatureId =
+  | '2/4'
+  | '3/4'
+  | '4/4'
+  | '5/4'
+  | '6/4'
+  | '2/2'
+  | '3/2'
+  | '4/2'
+  | '3/8'
+  | '5/8'
+  | '6/8'
+  | '7/8'
+  | '9/8'
+  | '12/8';
 
 /**
- * 調號基底（0 ～ 3 個升降記號）
- * - 大調：C (0), G (1♯), F (1♭), D (2♯), Bb (2♭), A (3♯), Eb (3♭)
- * - 關係小調：Am (0), Em (1♯), Dm (1♭), Bm (2♯), Gm (2♭), F#m (3♯), Cm (3♭)
+ * 調號基底（完整五度圈 0 ～ 7 個升降記號，共 15 個調號基底 × 大小調 = 30 個調性）
+ * - 無升降：C (Am)
+ * - 升記號：G (Em), D (Bm), A (F#m), E (C#m), B (G#m), F# (D#m), C# (A#m)
+ * - 降記號：F (Dm), Bb (Gm), Eb (Cm), Ab (Fm), Db (Bbm), Gb (Ebm), Cb (Abm)
  */
-export type KeySignatureId = 'C' | 'G' | 'F' | 'D' | 'Bb' | 'A' | 'Eb';
+export type KeySignatureId =
+  | 'C'
+  | 'G'
+  | 'F'
+  | 'D'
+  | 'Bb'
+  | 'A'
+  | 'Eb'
+  | 'E'
+  | 'Ab'
+  | 'B'
+  | 'Db'
+  | 'F#'
+  | 'Gb'
+  | 'C#'
+  | 'Cb';
 export type KeySelection = KeySignatureId | 'random';
 
 /** 調式：大調、自然小調、和聲小調 */
@@ -35,8 +65,8 @@ export type ClefType = 'treble' | 'bass';
 /** 自然音名 */
 export type NoteStep = 'C' | 'D' | 'E' | 'F' | 'G' | 'A' | 'B';
 
-/** 升降記號 */
-export type AccidentalType = '#' | 'b' | null;
+/** 升降記號（含重升記號 '##'，用於 G♯/D♯/A♯ 和聲小調升高導音） */
+export type AccidentalType = '#' | 'b' | '##' | null;
 
 /** 隱含和聲級數（支援大調與自然／和聲小調） */
 export type HarmonyDegree =
@@ -166,11 +196,13 @@ export interface GeneratedScore {
   isGrandStaff: boolean;
   /** 是否為四部混聲合唱（SATB） */
   isSatb: boolean;
-  /** 拍號分子（4/4->4, 3/4->3, 2/4->2, 6/8->6） */
+  /** 拍號分子（4/4->4, 3/4->3, 2/4->2, 6/8->6 等） */
   beatsPerMeasure: number;
-  /** 拍號分母（4 或 8） */
+  /** 拍號分母（2、4 或 8） */
   beatValue: number;
-  /** 每一小節總時值單位（4/4=48, 3/4=36, 2/4=24, 6/8=36） */
+  /** 不規則拍號（5/4、5/8、7/8）實際採用之拍群分組（例：[2, 3]、[3, 2]、[2, 2, 3]、[2, 3, 2]、[3, 2, 2]） */
+  beatGrouping?: readonly number[];
+  /** 每一小節總時值單位（4/4=48, 3/4=36, 2/4=24, 6/8=36 等） */
   unitsPerMeasure: number;
   /** 整首樂譜總時值單位 */
   totalUnits: number;
