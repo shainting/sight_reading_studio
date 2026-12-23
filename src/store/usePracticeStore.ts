@@ -301,6 +301,7 @@ export interface PracticeState {
 const DEFAULT_CONFIG: ScoreConfig = {
   instrument: 'piano',
   vocalPart: 'soprano',
+  tenorClef: 'bass',
   level: 2,
   timeSignature: '4/4',
   keySignature: 'C',

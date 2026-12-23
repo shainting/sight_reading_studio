@@ -60,7 +60,10 @@ export type ModeId = 'major' | 'natural_minor' | 'harmonic_minor';
 export type ModeSelection = ModeId | 'random';
 
 export type MeasureCount = 4 | 8 | 16;
-export type ClefType = 'treble' | 'bass';
+/** 譜號類型（treble_8vb 為男高音八度低音高音譜號：記譜高八度、實際音高維持男高音音域） */
+export type ClefType = 'treble' | 'bass' | 'treble_8vb';
+/** 男高音單聲部可選譜號偏好 */
+export type TenorClefChoice = 'bass' | 'treble';
 
 /** 自然音名 */
 export type NoteStep = 'C' | 'D' | 'E' | 'F' | 'G' | 'A' | 'B';
@@ -176,6 +179,8 @@ export interface ScoreConfig {
   mode?: ModeSelection;
   /** 人聲單聲部視唱之聲部音域（未傳時預設 'soprano'） */
   vocalPart?: VocalPartId;
+  /** 男高音單聲部譜號選擇（'bass' 低音譜號 | 'treble' 高音譜號 8vb；未傳時預設 'bass'） */
+  tenorClef?: TenorClefChoice;
   measureCount: MeasureCount;
   /** 選填隨機種子；未傳入時會自動產生並回寫至 GeneratedScore.seed */
   seed?: number | string;

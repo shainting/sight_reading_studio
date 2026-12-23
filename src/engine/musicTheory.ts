@@ -22,6 +22,7 @@ import type {
   NoteStep,
   Pitch,
   ScoreEvent,
+  TenorClefChoice,
   TimeSignatureId,
   TunerHintType,
   VocalPartId,
@@ -1298,12 +1299,17 @@ export function getVocalPartMidiRange(
 
 /**
  * 取得單聲部樂器或人聲單聲部對應之譜號
+ * - 男高音（tenor）可選擇低音譜號（'bass'）或八度低音高音譜號（'treble_8vb'）
  */
 export function getMelodyClef(
   instrument: InstrumentId,
-  vocalPart: VocalPartId = 'soprano'
+  vocalPart: VocalPartId = 'soprano',
+  tenorClef: TenorClefChoice = 'bass'
 ): ClefType {
   if (instrument === 'vocal_solo') {
+    if (vocalPart === 'tenor' && tenorClef === 'treble') {
+      return 'treble_8vb';
+    }
     return VOCAL_PARTS[vocalPart].clef;
   }
   return INSTRUMENTS[instrument].defaultClef;

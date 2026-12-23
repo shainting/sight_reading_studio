@@ -8,6 +8,7 @@ import {
   getCountInMeasures,
   getEventAnnotationLabel,
   getMainBeatUnitsInMeasure,
+  getMelodyClef,
   getMelodyMidiRange,
   getMetronomePattern,
   getModeScaleNotes,
@@ -379,5 +380,52 @@ describe('musicTheory 樂理核心模組（含大小調與人聲聲部）', () =
     const p5Sub = getMetronomePattern('5/8', true, [2, 3]);
     expect(p5Sub.clicksPerMeasure).toBe(5);
     expect(p5Sub.accentClickIndices).toEqual([0, 2]);
+  });
+
+  it('男高音單聲部可切換低音譜記號（bass）或高音譜記號（treble_8vb），且實際音高維持男高音音域', () => {
+    expect(getMelodyClef('vocal_solo', 'tenor')).toBe('bass');
+    expect(getMelodyClef('vocal_solo', 'tenor', 'bass')).toBe('bass');
+    expect(getMelodyClef('vocal_solo', 'tenor', 'treble')).toBe('treble_8vb');
+    expect(getMelodyClef('vocal_solo', 'soprano', 'treble')).toBe('treble');
+    expect(getMelodyClef('vocal_solo', 'bass', 'treble')).toBe('bass');
+
+    const bassScore = generateScore({
+      instrument: 'vocal_solo',
+      vocalPart: 'tenor',
+      tenorClef: 'bass',
+      level: 3,
+      timeSignature: '4/4',
+      keySignature: 'G',
+      mode: 'major',
+      measureCount: 4,
+      seed: 20261224,
+    });
+    const trebleScore = generateScore({
+      instrument: 'vocal_solo',
+      vocalPart: 'tenor',
+      tenorClef: 'treble',
+      level: 3,
+      timeSignature: '4/4',
+      keySignature: 'G',
+      mode: 'major',
+      measureCount: 4,
+      seed: 20261224,
+    });
+
+    expect(bassScore.measures[0].voices[0].clef).toBe('bass');
+    expect(trebleScore.measures[0].voices[0].clef).toBe('treble_8vb');
+
+    // 相同 seed 產出完全一致的男高音實際發聲音高（C3–G4 / MIDI 48–67），僅記譜譜號不同
+    const bassPitches = bassScore.measures.flatMap((m) =>
+      m.voices[0].events.flatMap((ev) => ev.pitches.map((p) => p.midi))
+    );
+    const treblePitches = trebleScore.measures.flatMap((m) =>
+      m.voices[0].events.flatMap((ev) => ev.pitches.map((p) => p.midi))
+    );
+    expect(treblePitches).toEqual(bassPitches);
+    for (const midi of treblePitches) {
+      expect(midi).toBeGreaterThanOrEqual(48);
+      expect(midi).toBeLessThanOrEqual(67);
+    }
   });
 });

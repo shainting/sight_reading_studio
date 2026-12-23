@@ -474,7 +474,11 @@ export function PracticeToolbar({
     : currentScore.config.timeSignature;
   const instrumentBadgeText =
     currentScore.config.instrument === 'vocal_solo' && currentScore.config.vocalPart
-      ? VOCAL_PARTS[currentScore.config.vocalPart].name
+      ? currentScore.config.vocalPart === 'tenor'
+        ? `${VOCAL_PARTS.tenor.name}（${
+            currentScore.config.tenorClef === 'treble' ? '高音譜號' : '低音譜號'
+          }）`
+        : VOCAL_PARTS[currentScore.config.vocalPart].name
       : INSTRUMENTS[currentScore.config.instrument].name;
 
   const handleJumpToWizardStep = (step: WizardStep) => {

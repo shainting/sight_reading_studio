@@ -3,7 +3,7 @@
 /**
  * 設定精靈元件（Sight Reading Factory 風格四步橫向導覽介面）
  * 頂部固定四步驟分頁條：樂器（Instrument）→ 等級（Level）→ 拍號（Time Signature）→ 調號（Key Signature）→ 開始／選擇模式
- * 支援單選自動跳步、拍號與調號 Multi-Select 多選抽題池、以及即時 VexFlow 等級音域與節奏視覺預覽。
+ * 每一步驟皆須明確點擊「下一步」／「開始練習」按鈕前進，支援拍號與調號 Multi-Select 多選抽題池、以及即時 VexFlow 等級音域與節奏視覺預覽。
  */
 
 import React, { useState } from 'react';
@@ -11,8 +11,6 @@ import {
   Award,
   Check,
   ChevronLeft,
-  Clock,
-  EyeOff,
   Mic,
   Music,
   Piano,
@@ -25,17 +23,15 @@ import {
   DIFFICULTY_LEVELS,
   INSTRUMENTS,
   KEY_SIGNATURES,
-  NOTE_ANNOTATION_OPTIONS,
   TIME_SIGNATURE_IDS,
   VOCAL_PART_IDS,
   VOCAL_PARTS,
 } from '@/engine/musicTheory';
 import type {
-  CursorMode,
   DifficultyLevel,
   InstrumentId,
   MeasureCount,
-  NoteAnnotationMode,
+  TenorClefChoice,
   VocalPartId,
 } from '@/engine/types';
 import {
@@ -55,7 +51,6 @@ import { LevelPreviewPanel } from './LevelPreviewPanel';
 type InstrumentCategory = 'keyboard' | 'strings' | 'voice';
 
 const MEASURE_OPTIONS: readonly MeasureCount[] = [4, 8, 16];
-const STUDY_SECONDS_OPTIONS = [5, 10, 15, 30, 45] as const;
 
 function getCategoryOfInstrument(inst: InstrumentId): InstrumentCategory {
   if (inst === 'piano') return 'keyboard';
@@ -63,8 +58,15 @@ function getCategoryOfInstrument(inst: InstrumentId): InstrumentCategory {
   return 'voice';
 }
 
-function getInstrumentDisplayName(inst: InstrumentId, vocalPart: VocalPartId): string {
+function getInstrumentDisplayName(
+  inst: InstrumentId,
+  vocalPart: VocalPartId,
+  tenorClef: TenorClefChoice = 'bass'
+): string {
   if (inst === 'vocal_solo') {
+    if (vocalPart === 'tenor') {
+      return `${VOCAL_PARTS.tenor.name}（${tenorClef === 'treble' ? '高音譜號' : '低音譜號'}）`;
+    }
     return VOCAL_PARTS[vocalPart].name;
   }
   return INSTRUMENTS[inst].name;
@@ -108,10 +110,6 @@ export function ConfigWizard() {
     selectedKeyIds,
     minorModePreference,
     challengeMode,
-    studyDurationSec,
-    disappearingMeasures,
-    cursorMode,
-    noteAnnotation,
     setWizardStep,
     updateConfig,
     setTimeSigMultiSelect,
@@ -124,13 +122,10 @@ export function ConfigWizard() {
     setMinorModePreference,
     startPractice,
     setChallengeMode,
-    setStudyDurationSec,
-    setDisappearingMeasures,
-    setCursorMode,
-    setNoteAnnotation,
   } = usePracticeStore();
 
   const currentVocalPart: VocalPartId = config.vocalPart ?? 'soprano';
+  const currentTenorClef: TenorClefChoice = config.tenorClef ?? 'bass';
 
   // 樂器步驟內的子頁狀態：null 表示「樂器分類」總覽；指定類別表示進入該分類細項清單
   const [instrumentCategoryView, setInstrumentCategoryView] =
@@ -143,7 +138,11 @@ export function ConfigWizard() {
   const activeInstrumentCategory = getCategoryOfInstrument(config.instrument);
 
   // 頂部導覽列各項目的精簡摘要文字
-  const instrumentSummary = getInstrumentDisplayName(config.instrument, currentVocalPart);
+  const instrumentSummary = getInstrumentDisplayName(
+    config.instrument,
+    currentVocalPart,
+    currentTenorClef
+  );
   const levelSummary = `Level ${config.level}`;
   const timeSigSummary =
     timeSigRandom || selectedTimeSigs.length === 0
@@ -182,13 +181,12 @@ export function ConfigWizard() {
     }
   };
 
-  // 樂器步驟中的細項選取：選完自動前進到「等級」
+  // 樂器步驟中的細項選取：僅更新選擇狀態，待使用者按下「下一步」才前進至等級步驟
   const handleSelectInstrumentItem = (
     instrument: InstrumentId,
     vocalPart?: VocalPartId
   ) => {
     updateConfig(vocalPart ? { instrument, vocalPart } : { instrument });
-    setWizardStep('level');
   };
 
   // 調號步驟依目前頁籤產生要呈現的調性清單
@@ -394,9 +392,10 @@ export function ConfigWizard() {
               /* 樂器分類（鍵盤 / 弦樂 / 人聲視唱） */
               <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
                 <div className="grid grid-cols-1 divide-y divide-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y">
-                  {/* 鍵盤樂器：點選直接選定鋼琴並前進至等級 */}
+                  {/* 鍵盤樂器：選取鋼琴（大譜表） */}
                   <button
                     type="button"
+                    data-testid="instrument-opt-piano"
                     onClick={() => handleSelectInstrumentItem('piano')}
                     className={`flex items-center justify-between px-5 py-4 text-left transition-colors hover:bg-indigo-50/60 ${
                       activeInstrumentCategory === 'keyboard'
@@ -528,6 +527,91 @@ export function ConfigWizard() {
                     const part = VOCAL_PARTS[partId];
                     const selected =
                       config.instrument === 'vocal_solo' && currentVocalPart === partId;
+
+                    if (partId === 'tenor') {
+                      const tenorClefLabel =
+                        currentTenorClef === 'treble'
+                          ? '高音譜記號（8vb）'
+                          : '低音譜記號';
+                      return (
+                        <div
+                          key={partId}
+                          data-testid="vocal-opt-tenor"
+                          className={`flex flex-col justify-between px-5 py-4 text-left transition-colors hover:bg-indigo-50/60 ${
+                            selected ? 'bg-indigo-50/40' : 'bg-white'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSelectInstrumentItem('vocal_solo', 'tenor')}
+                            className="flex w-full items-center justify-between text-left"
+                          >
+                            <div>
+                              <div
+                                className={`text-sm font-bold ${
+                                  selected ? 'text-indigo-600' : 'text-slate-800'
+                                }`}
+                              >
+                                {part.name}
+                              </div>
+                              <div className="mt-0.5 font-mono text-[11px] text-slate-500">
+                                {part.rangeLabel} · {tenorClefLabel}
+                              </div>
+                            </div>
+                            {selected && (
+                              <Check className="h-4 w-4 shrink-0 text-indigo-600" />
+                            )}
+                          </button>
+
+                          {/* 男高音專屬譜記號選擇：低音譜記號 vs 高音譜記號（8vb） */}
+                          <div
+                            role="group"
+                            aria-label="男高音譜記號選擇"
+                            className="mt-2.5 inline-flex w-fit overflow-hidden rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[11px]"
+                          >
+                            <button
+                              type="button"
+                              data-testid="tenor-clef-bass"
+                              aria-pressed={currentTenorClef === 'bass'}
+                              onClick={() =>
+                                updateConfig({
+                                  instrument: 'vocal_solo',
+                                  vocalPart: 'tenor',
+                                  tenorClef: 'bass',
+                                })
+                              }
+                              className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                                currentTenorClef === 'bass'
+                                  ? 'bg-indigo-600 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                              }`}
+                            >
+                              低音譜記號
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="tenor-clef-treble"
+                              aria-pressed={currentTenorClef === 'treble'}
+                              onClick={() =>
+                                updateConfig({
+                                  instrument: 'vocal_solo',
+                                  vocalPart: 'tenor',
+                                  tenorClef: 'treble',
+                                })
+                              }
+                              className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
+                                currentTenorClef === 'treble'
+                                  ? 'bg-indigo-600 text-white shadow-2xs'
+                                  : 'text-slate-600 hover:bg-white hover:text-slate-900'
+                              }`}
+                            >
+                              高音譜記號
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }
+
                     return (
                       <button
                         key={partId}
@@ -592,9 +676,9 @@ export function ConfigWizard() {
               </div>
             )}
 
-            {/* 底部按鈕：子分類時顯示 `< 樂器分類`，總覽時顯示 `下一步` */}
+            {/* 底部按鈕：子分類時並列 `< 樂器分類` 與 `下一步`，總覽時顯示 `下一步` */}
             <div className="mt-10 flex justify-center gap-3">
-              {instrumentCategoryView !== null ? (
+              {instrumentCategoryView !== null && (
                 <button
                   type="button"
                   onClick={() => setInstrumentCategoryView(null)}
@@ -603,15 +687,15 @@ export function ConfigWizard() {
                   <ChevronLeft className="h-4 w-4" />
                   樂器分類
                 </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => setWizardStep('level')}
-                  className="min-w-[180px] rounded-lg bg-indigo-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-indigo-700"
-                >
-                  下一步
-                </button>
               )}
+              <button
+                type="button"
+                data-testid="wizard-next-btn"
+                onClick={() => setWizardStep('level')}
+                className="min-w-[180px] rounded-lg bg-indigo-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-indigo-700"
+              >
+                下一步
+              </button>
             </div>
           </div>
         )}
@@ -632,7 +716,7 @@ export function ConfigWizard() {
                   SightRead Studio 分級（點選或移至數字即時預覽）
                 </p>
 
-                <div className="grid grid-cols-4 gap-3">
+                <div className="grid max-w-[320px] grid-cols-4 gap-2.5 sm:max-w-[520px] sm:grid-cols-8 sm:gap-2 lg:max-w-[320px] lg:grid-cols-4 lg:gap-3">
                   {DIFFICULTY_LEVELS.map((lvl) => {
                     const selected = config.level === lvl;
                     return (
@@ -646,7 +730,7 @@ export function ConfigWizard() {
                         onFocus={() => setHoveredLevel(lvl)}
                         onBlur={() => setHoveredLevel(null)}
                         onClick={() => updateConfig({ level: lvl })}
-                        className={`relative flex aspect-square items-center justify-center rounded-xl text-lg font-extrabold transition-all ${
+                        className={`relative flex aspect-square items-center justify-center rounded-xl text-base font-extrabold transition-all lg:text-lg ${
                           selected
                             ? 'bg-indigo-600 text-white shadow-md ring-2 ring-indigo-600/30'
                             : 'border border-slate-200 bg-white text-slate-800 shadow-xs hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700'
@@ -654,7 +738,7 @@ export function ConfigWizard() {
                       >
                         {lvl}
                         {selected && (
-                          <Check className="absolute top-1.5 right-1.5 h-3.5 w-3.5 stroke-[3]" />
+                          <Check className="absolute top-1 right-1 h-3 w-3 stroke-[3] lg:top-1.5 lg:right-1.5 lg:h-3.5 lg:w-3.5" />
                         )}
                       </button>
                     );
@@ -666,6 +750,7 @@ export function ConfigWizard() {
               <LevelPreviewPanel
                 instrument={config.instrument}
                 vocalPart={currentVocalPart}
+                tenorClef={currentTenorClef}
                 level={previewLevel}
               />
             </div>
@@ -741,12 +826,7 @@ export function ConfigWizard() {
               <button
                 type="button"
                 data-testid="time-opt-random"
-                onClick={() => {
-                  selectRandomTimeSig();
-                  if (!timeSigMultiSelect) {
-                    setWizardStep('key');
-                  }
-                }}
+                onClick={() => selectRandomTimeSig()}
                 className={`flex w-full items-center justify-between border-b border-slate-200 px-5 py-3.5 text-left transition-colors hover:bg-indigo-50/60 ${
                   timeSigRandom ? 'bg-indigo-50/40' : 'bg-white'
                 }`}
@@ -774,12 +854,7 @@ export function ConfigWizard() {
                       key={ts}
                       type="button"
                       data-testid={`time-opt-${ts}`}
-                      onClick={() => {
-                        toggleTimeSig(ts);
-                        if (!timeSigMultiSelect) {
-                          setWizardStep('key');
-                        }
-                      }}
+                      onClick={() => toggleTimeSig(ts)}
                       className={`flex items-center justify-between px-5 py-3.5 text-left transition-colors hover:bg-indigo-50/60 ${
                         selected ? 'bg-indigo-50/40' : 'bg-white'
                       }`}
@@ -935,12 +1010,7 @@ export function ConfigWizard() {
               <button
                 type="button"
                 data-testid={`key-opt-random-${keyFilterTab}`}
-                onClick={() => {
-                  selectRandomKeyScope(keyFilterTab);
-                  if (!keyMultiSelect) {
-                    setWizardStep('mode');
-                  }
-                }}
+                onClick={() => selectRandomKeyScope(keyFilterTab)}
                 className={`flex w-full items-center justify-between border-b border-slate-200 px-5 py-3.5 text-left transition-colors hover:bg-indigo-50/60 ${
                   keyRandomScope === keyFilterTab ? 'bg-indigo-50/40' : 'bg-white'
                 }`}
@@ -969,12 +1039,7 @@ export function ConfigWizard() {
                       key={item.id}
                       type="button"
                       data-testid={`key-opt-${item.id}`}
-                      onClick={() => {
-                        toggleKeyChoice(item.id);
-                        if (!keyMultiSelect) {
-                          setWizardStep('mode');
-                        }
-                      }}
+                      onClick={() => toggleKeyChoice(item.id)}
                       className={`flex items-center justify-between px-4 py-3 text-left transition-colors hover:bg-indigo-50/60 ${
                         selected ? 'bg-indigo-50/40' : 'bg-white'
                       }`}
@@ -1031,15 +1096,25 @@ export function ConfigWizard() {
                   <button
                     type="button"
                     data-testid="mode-free-play"
-                    onClick={() => void handleLaunchPractice(false)}
-                    className="flex items-start gap-4 p-6 text-left transition-colors hover:bg-blue-50/60"
+                    aria-pressed={!challengeMode}
+                    onClick={() => setChallengeMode(false)}
+                    className={`relative flex items-start gap-4 p-6 text-left transition-colors ${
+                      !challengeMode
+                        ? 'bg-blue-50/70 ring-2 ring-inset ring-blue-500/40'
+                        : 'bg-white hover:bg-blue-50/40'
+                    }`}
                   >
                     <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-blue-600 text-white shadow-xs">
                       <Music className="h-6 w-6" />
                     </span>
-                    <div>
-                      <div className="text-base font-extrabold text-slate-900">
-                        自由練習
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-base font-extrabold text-slate-900">
+                          自由練習
+                        </span>
+                        {!challengeMode && (
+                          <Check className="h-4 w-4 shrink-0 text-blue-600" />
+                        )}
                       </div>
                       <p className="mt-1 text-xs leading-relaxed text-slate-500">
                         依自己的速度與步調練習視奏，隨時給起音、點擊音符試聽與反覆重播。
@@ -1051,15 +1126,25 @@ export function ConfigWizard() {
                   <button
                     type="button"
                     data-testid="mode-challenge"
-                    onClick={() => void handleLaunchPractice(true)}
-                    className="flex items-start gap-4 p-6 text-left transition-colors hover:bg-rose-50/60"
+                    aria-pressed={challengeMode}
+                    onClick={() => setChallengeMode(true)}
+                    className={`relative flex items-start gap-4 p-6 text-left transition-colors ${
+                      challengeMode
+                        ? 'bg-rose-50/70 ring-2 ring-inset ring-rose-500/40'
+                        : 'bg-white hover:bg-rose-50/40'
+                    }`}
                   >
                     <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-rose-600 text-white shadow-xs">
                       <Timer className="h-6 w-6" />
                     </span>
-                    <div>
-                      <div className="text-base font-extrabold text-slate-900">
-                        視奏挑戰
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-base font-extrabold text-slate-900">
+                          視奏挑戰
+                        </span>
+                        {challengeMode && (
+                          <Check className="h-4 w-4 shrink-0 text-rose-600" />
+                        )}
                       </div>
                       <p className="mt-1 text-xs leading-relaxed text-slate-500">
                         讀譜倒數結束後自動進預備拍開彈，模擬真實檢定臨場視奏體驗。
@@ -1070,7 +1155,7 @@ export function ConfigWizard() {
               </div>
             </div>
 
-            {/* 精簡練習參數微調（小節數、讀譜倒數秒數、消失小節、游標模式與指定 Seed） */}
+            {/* 精簡練習參數（僅保留小節數與指定 Seed） */}
             <div className="flex flex-col gap-3.5 rounded-xl border border-slate-200 bg-white p-5 text-xs shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <span className="font-bold text-slate-700">小節數</span>
@@ -1079,6 +1164,7 @@ export function ConfigWizard() {
                     <button
                       key={count}
                       type="button"
+                      data-testid={`measure-opt-${count}`}
                       onClick={() => updateConfig({ measureCount: count })}
                       className={`rounded-md px-3 py-1 font-bold transition-colors ${
                         config.measureCount === count
@@ -1093,104 +1179,34 @@ export function ConfigWizard() {
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
-                <span className="inline-flex items-center gap-1.5 font-bold text-slate-700">
-                  <Clock className="h-3.5 w-3.5 text-slate-400" />
-                  挑戰模式讀譜倒數
-                </span>
-                <div className="inline-flex flex-wrap gap-1">
-                  {STUDY_SECONDS_OPTIONS.map((sec) => (
-                    <button
-                      key={sec}
-                      type="button"
-                      onClick={() => setStudyDurationSec(sec)}
-                      className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
-                        studyDurationSec === sec
-                          ? 'bg-rose-600 text-white'
-                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-                      }`}
-                    >
-                      {sec} 秒
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
-                <span className="font-bold text-slate-700">游標移動模式</span>
-                <div className="inline-flex flex-wrap rounded-lg border border-slate-200 bg-slate-50 p-0.5">
-                  {(
-                    [
-                      { id: 'beat_step', label: '每拍定格' },
-                      { id: 'beat_smooth', label: '每拍平順' },
-                      { id: 'note', label: '每音符移動' },
-                      { id: 'off', label: '關閉' },
-                    ] as Array<{ id: CursorMode; label: string }>
-                  ).map((opt) => (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => setCursorMode(opt.id)}
-                      className={`rounded-md px-2.5 py-1 font-semibold transition-colors ${
-                        cursorMode === opt.id
-                          ? opt.id === 'off'
-                            ? 'bg-slate-600 text-white'
-                            : 'bg-rose-600 text-white'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
-                <span className="font-bold text-slate-700">音符底下標註</span>
-                <select
-                  aria-label="練習前音符標註模式"
-                  value={noteAnnotation}
-                  onChange={(e) =>
-                    setNoteAnnotation(e.target.value as NoteAnnotationMode)
-                  }
-                  className="rounded-lg border border-slate-200 bg-white px-3 py-1 text-xs font-semibold text-slate-700 focus:border-indigo-500 focus:outline-none"
+                <label
+                  htmlFor="wizard-seed-input"
+                  className="font-bold text-slate-700"
                 >
-                  {NOTE_ANNOTATION_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-3">
-                <label className="flex cursor-pointer items-center gap-2 font-bold text-slate-700">
-                  <EyeOff className="h-3.5 w-3.5 text-indigo-600" />
-                  <span>消失小節（已彈過小節淡出）</span>
-                  <input
-                    type="checkbox"
-                    checked={disappearingMeasures}
-                    onChange={(e) => setDisappearingMeasures(e.target.checked)}
-                    className="ml-1 h-4 w-4 accent-indigo-600"
-                  />
+                  Seed
                 </label>
-
-                <div className="flex items-center gap-2">
-                  <label
-                    htmlFor="wizard-seed-input"
-                    className="shrink-0 font-semibold text-slate-500"
-                  >
-                    Seed：
-                  </label>
-                  <input
-                    id="wizard-seed-input"
-                    type="text"
-                    value={customSeed}
-                    onChange={(e) => setCustomSeed(e.target.value)}
-                    placeholder="留空隨機"
-                    className="w-32 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
-                  />
-                </div>
+                <input
+                  id="wizard-seed-input"
+                  data-testid="wizard-seed-input"
+                  type="text"
+                  value={customSeed}
+                  onChange={(e) => setCustomSeed(e.target.value)}
+                  placeholder="留空隨機"
+                  className="w-40 rounded-md border border-slate-300 bg-white px-2.5 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:border-indigo-500 focus:outline-none"
+                />
               </div>
+            </div>
+
+            <div className="mt-4 flex justify-center">
+              <button
+                type="button"
+                data-testid="wizard-start-btn"
+                onClick={() => void handleLaunchPractice(challengeMode)}
+                className="inline-flex min-w-[200px] items-center justify-center gap-2 rounded-lg bg-indigo-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-indigo-700"
+              >
+                <Play className="h-4 w-4 fill-current" />
+                <span>開始練習</span>
+              </button>
             </div>
           </div>
         )}

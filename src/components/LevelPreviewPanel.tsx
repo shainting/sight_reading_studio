@@ -32,12 +32,14 @@ import type {
   DifficultyLevel,
   DurationCode,
   InstrumentId,
+  TenorClefChoice,
   VocalPartId,
 } from '@/engine/types';
 
 interface LevelPreviewPanelProps {
   instrument: InstrumentId;
   vocalPart: VocalPartId;
+  tenorClef?: TenorClefChoice;
   level: DifficultyLevel;
 }
 
@@ -110,6 +112,7 @@ function toVexDuration(code: DurationCode, isRest = false): { dur: string; dotte
 export function LevelPreviewPanel({
   instrument,
   vocalPart,
+  tenorClef = 'bass',
   level,
 }: LevelPreviewPanelProps) {
   const rangeContainerRef = useRef<HTMLDivElement | null>(null);
@@ -117,7 +120,7 @@ export function LevelPreviewPanel({
   const restsContainerRef = useRef<HTMLDivElement | null>(null);
 
   const spec = DIFFICULTY_SPECS[level];
-  const clef = getMelodyClef(instrument, vocalPart);
+  const clef = getMelodyClef(instrument, vocalPart, tenorClef);
   const melodyRange = getMelodyMidiRange(instrument, level, vocalPart);
   const pianoBassRange = instrument === 'piano' ? getPianoBassMidiRange(level) : null;
   const lowInfo = midiToVexInfo(melodyRange.min);
@@ -137,22 +140,30 @@ export function LevelPreviewPanel({
       const context = renderer.getContext();
 
       const stave = new Stave(8, 16, 200);
-      stave.addClef(clef);
+      const vexClef = clef === 'treble_8vb' ? 'treble' : clef;
+      const octaveShift = clef === 'treble_8vb' ? -1 : 0;
+      if (clef === 'treble_8vb') {
+        stave.addClef('treble', 'default', '8vb');
+      } else {
+        stave.addClef(vexClef);
+      }
       stave.setContext(context).draw();
 
       const lowNote = new StaveNote({
-        clef,
+        clef: vexClef,
         keys: [lowInfo.vexKey],
         duration: 'w',
+        octave_shift: octaveShift,
       });
       if (lowInfo.acc) {
         lowNote.addModifier(new Accidental(lowInfo.acc), 0);
       }
 
       const highNote = new StaveNote({
-        clef,
+        clef: vexClef,
         keys: [highInfo.vexKey],
         duration: 'w',
+        octave_shift: octaveShift,
       });
       if (highInfo.acc) {
         highNote.addModifier(new Accidental(highInfo.acc), 0);

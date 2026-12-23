@@ -215,6 +215,18 @@ function getBeamGroups(
   return [new Fraction(1, 4)];
 }
 
+/** 將系統 ClefType 轉為 VexFlow 譜號參數（treble_8vb 為高音譜號下方標 8，記譜高八度、實際音高不變） */
+function toVexClefConfig(clef: ClefType): {
+  vexClef: 'treble' | 'bass';
+  annotation?: '8vb';
+  octaveShift: number;
+} {
+  if (clef === 'treble_8vb') {
+    return { vexClef: 'treble', annotation: '8vb', octaveShift: -1 };
+  }
+  return { vexClef: clef, octaveShift: 0 };
+}
+
 /**
  * 將單一聲部的 ScoreEvent[] 轉為 VexFlow StaveNote[]
  */
@@ -224,6 +236,7 @@ function buildVexNotes(
   eventNoteMap: Map<string, StaveNote>,
   forcedStemDirection?: number
 ): StaveNote[] {
+  const { vexClef, octaveShift } = toVexClefConfig(clef);
   return events.map((ev) => {
     const { vexDuration, hasDot } = toVexDuration(ev.duration, ev.isRest);
     const keys = ev.isRest
@@ -231,9 +244,11 @@ function buildVexNotes(
       : ev.pitches.map((p) => p.vexKey);
 
     const staveNote = new StaveNote({
-      clef,
+      clef: vexClef,
       keys,
       duration: vexDuration,
+      // 休止符不套用 octave_shift，維持於五線譜中央標準位置
+      octave_shift: ev.isRest ? 0 : octaveShift,
       auto_stem: forcedStemDirection === undefined && !ev.isRest,
       stem_direction: forcedStemDirection,
     });
@@ -962,7 +977,13 @@ export function ScoreRenderer({
           const stave = new Stave(currentX, trebleY, mWidth);
 
           if (isRowStart) {
-            stave.addClef(voiceData.clef).addKeySignature(score.resolvedKey);
+            const { vexClef, annotation } = toVexClefConfig(voiceData.clef);
+            if (annotation) {
+              stave.addClef(vexClef, 'default', annotation);
+            } else {
+              stave.addClef(vexClef);
+            }
+            stave.addKeySignature(score.resolvedKey);
             if (isFirstOverall) {
               stave.addTimeSignature(score.config.timeSignature);
             }

@@ -1307,7 +1307,8 @@ export function generateScore(config: ScoreConfig): GeneratedScore {
     : config.instrument === 'piano'
       ? 'treble'
       : 'melody';
-  const melodyClef = getMelodyClef(config.instrument, vocalPart);
+  const tenorClef = config.tenorClef ?? 'bass';
+  const melodyClef = getMelodyClef(config.instrument, vocalPart, tenorClef);
 
   const measures: ScoreMeasure[] = [];
   let slotPointer = 0;
@@ -1451,7 +1452,13 @@ export function generateScore(config: ScoreConfig): GeneratedScore {
 
   const score: GeneratedScore = {
     seed,
-    config: { ...config, mode: config.mode ?? 'major', vocalPart, seed },
+    config: {
+      ...config,
+      mode: config.mode ?? 'major',
+      vocalPart,
+      ...(vocalPart === 'tenor' ? { tenorClef } : {}),
+      seed,
+    },
     resolvedKey,
     resolvedMode,
     displayTonalityLabel: getTonalityLabel(resolvedKey, resolvedMode),
