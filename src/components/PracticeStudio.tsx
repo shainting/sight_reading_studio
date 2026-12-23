@@ -445,7 +445,7 @@ export function PracticeStudio() {
       <div className="relative flex w-full flex-1 flex-col">
         {/* 右上角浮動 Alert／提示區（不擠動排版亦不遮擋頂部工具列） */}
         {(seedAlert || pitchToast) && (
-          <div className="pointer-events-none absolute top-3 right-3 z-40 flex max-w-[calc(100vw-24px)] flex-col items-end gap-2 sm:right-5">
+          <div className="pointer-events-none absolute top-1.5 right-3 z-40 flex max-w-[calc(100vw-24px)] flex-col items-end gap-1.5 sm:right-5">
             {seedAlert && (
               <div
                 role="alert"
@@ -488,10 +488,10 @@ export function PracticeStudio() {
           </div>
         )}
 
-        {/* 視奏挑戰倒數 / 預備拍視覺指示 / 播放進度列專屬預留區（固定高度，顯示與切換狀態時絕不擠動五線譜位置） */}
+        {/* 視奏挑戰倒數 / 預備拍視覺指示 / 播放進度列專屬預留區（緊湊固定高度，顯示與切換狀態時絕不擠動五線譜位置） */}
         <div
           data-testid="status-banner-slot"
-          className="mx-auto flex h-[72px] w-full max-w-5xl shrink-0 items-center px-3 py-1.5 sm:h-[88px] sm:px-6 sm:py-2"
+          className="mx-auto flex h-[48px] w-full max-w-5xl shrink-0 items-center px-3 py-0.5 sm:px-6"
         >
           <div className="w-full">
             <ChallengeBanner
@@ -502,8 +502,8 @@ export function PracticeStudio() {
           </div>
         </div>
 
-        {/* 開闊純白五線譜主畫布（上方已由固定高度預留區提供留白，維持穩定視線基準） */}
-        <div className="w-full flex-1 px-2 pt-1 pb-6 sm:px-6 sm:pt-2 sm:pb-10">
+        {/* 開闊純白五線譜主畫布（緊貼固定預留區，減少多餘空白並維持零跳動視線基準） */}
+        <div className="w-full flex-1 px-2 pt-0 pb-6 sm:px-6 sm:pb-10">
           <ScoreRenderer
             score={currentScore}
             cursor={cursor}

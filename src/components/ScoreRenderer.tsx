@@ -386,7 +386,7 @@ export function ScoreRenderer({
     const hasAnnotation = noteAnnotation !== 'off';
 
     const marginX = isSatb ? 34 : isGrand ? 24 : 14;
-    const topPadding = hasAnnotation && isSatb ? 34 : 22;
+    const topPadding = hasAnnotation && isSatb ? 22 : 2;
     const grandStaffGap = isSatb
       ? hasAnnotation
         ? 118
