@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #f8fafc;
+  --foreground: #0f172a;
 }
 
 @theme inline {
@@ -12,15 +12,67 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-geist-sans), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+/* VexFlow 4 即時高亮當前播放音符 */
+.score-svg-host .vf-active-note path,
+.score-svg-host .vf-active-note rect,
+.score-svg-host .vf-active-note circle {
+  fill: #2563eb !important;
+  stroke: #2563eb !important;
+  transition: fill 60ms ease, stroke 60ms ease;
+}
+
+/* 可點擊試聽音符：懸停微亮提示與點擊即時翡翠綠回饋 */
+.score-svg-host .vf-clickable-note {
+  cursor: pointer;
+  pointer-events: all;
+}
+
+.score-svg-host .vf-clickable-note:hover path,
+.score-svg-host .vf-clickable-note:hover rect {
+  fill: #059669;
+  stroke: #059669;
+  transition: fill 100ms ease, stroke 100ms ease;
+}
+
+.score-svg-host .vf-preview-note path,
+.score-svg-host .vf-preview-note rect,
+.score-svg-host .vf-preview-note circle {
+  fill: #059669 !important;
+  stroke: #059669 !important;
+  transition: fill 80ms ease, stroke 80ms ease;
+}
+
+/* SATB 聚焦聲部強調樣式（紫靛色突顯自己聲部，其餘聲部柔淡） */
+.score-svg-host .vf-focused-voice path,
+.score-svg-host .vf-focused-voice rect {
+  fill: #4f46e5;
+  stroke: #4f46e5;
+}
+
+.score-svg-host .vf-dimmed-voice {
+  opacity: 0.35;
+  transition: opacity 220ms ease;
+}
+
+.score-svg-host .vf-muted-voice {
+  opacity: 0.22;
+  transition: opacity 220ms ease;
+}
+
+/* 消失小節（Disappearing Measures）平滑淡出效果（VexFlow openGroup 會自動加上 vf- 前綴） */
+.score-svg-host .vf-measure-content-group,
+.score-svg-host [data-measure-index] {
+  opacity: 1;
+  transition: opacity 420ms ease-out;
+}
+
+.score-svg-host .vf-measure-content-group.vf-measure-faded,
+.score-svg-host [data-measure-index].vf-measure-faded {
+  opacity: 0.05;
 }
