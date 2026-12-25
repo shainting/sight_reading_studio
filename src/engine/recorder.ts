@@ -211,10 +211,17 @@ export class SightSingingRecorder {
   private isCapturing = false;
   private scoreStartAudioTimeSec: number | null = null;
   private preRollSampleCount = 0;
+  private latestRms = 0;
+  private onLevelChange: ((rms: number) => void) | null = null;
 
   /** 是否正處於錄音（含預備拍待命緩衝）狀態 */
   public isRecording(): boolean {
     return this.isCapturing;
+  }
+
+  /** 取得最近一幀麥克風音訊區塊之 RMS 音量（0 ~ 1，供即時 VU Meter 顯示） */
+  public getLatestRms(): number {
+    return this.isCapturing ? this.latestRms : 0;
   }
 
   /** 是否已進入第 1 小節第 1 拍並記錄基準時間戳 */
@@ -227,7 +234,8 @@ export class SightSingingRecorder {
    * 確保預備拍期間穩定進樣且不受權限彈窗阻塞）。
    */
   public async prepareAndStart(
-    sharedAudioContext?: AudioContext | null
+    sharedAudioContext?: AudioContext | null,
+    options?: { onLevelChange?: (rms: number) => void }
   ): Promise<{ sampleRate: number }> {
     // 若先前有殘留資源先徹底釋放
     this.releaseResources();
@@ -267,6 +275,8 @@ export class SightSingingRecorder {
       this.chunks = [];
       this.scoreStartAudioTimeSec = null;
       this.preRollSampleCount = 0;
+      this.latestRms = 0;
+      this.onLevelChange = options?.onLevelChange ?? null;
       this.isCapturing = true;
 
       // 靜音 GainNode 連接至 destination 驅動處理圖，同時避免麥克風聲音從喇叭回送產生嘯叫
@@ -378,6 +388,16 @@ export class SightSingingRecorder {
   private pushChunk(samples: Float32Array, audioTimeSec: number): void {
     if (!this.isCapturing) return;
     this.chunks.push({ data: samples, audioTimeSec });
+
+    // 計算即時 RMS 供錄音工具列 VU Meter 顯示
+    let sumSq = 0;
+    for (let i = 0; i < samples.length; i += 1) {
+      const s = samples[i];
+      sumSq += s * s;
+    }
+    const rms = samples.length > 0 ? Math.sqrt(sumSq / samples.length) : 0;
+    this.latestRms = rms;
+    this.onLevelChange?.(rms);
 
     // 預備拍等待期間僅滾動保留最近 20 秒緩衝，防止異常長時間待機耗用記憶體
     if (this.scoreStartAudioTimeSec === null && this.audioContext) {
@@ -550,6 +570,8 @@ export class SightSingingRecorder {
     this.isCapturing = false;
     this.scoreStartAudioTimeSec = null;
     this.preRollSampleCount = 0;
+    this.latestRms = 0;
+    this.onLevelChange = null;
     this.chunks = [];
 
     if (this.workletNode) {

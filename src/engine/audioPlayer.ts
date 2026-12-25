@@ -114,6 +114,8 @@ export class ScoreAudioPlayer {
   private loopEnabled = false;
   /** 視唱錄音進行中旗標：啟用時單輪結束不自動重播，確保錄音正常結尾 */
   private recordingMode = false;
+  /** 是否在預備拍也靜音節拍器聲音（供「錄音時關閉節拍器聲音，僅保留視覺閃爍與游標」使用） */
+  private muteCountInMetronome = false;
   private satbMixer: SatbMixerState = {
     mutedParts: { soprano: false, alto: false, tenor: false, bass: false },
     focusedPart: null,
@@ -169,6 +171,16 @@ export class ScoreAudioPlayer {
    */
   public setRecordingMode(enabled: boolean): void {
     this.recordingMode = enabled;
+  }
+
+  /**
+   * 設定是否在預備拍亦靜音節拍器聲音（僅保留視覺節拍燈與游標，不產生喇叭漏音）
+   */
+  public setMuteCountInMetronome(muted: boolean): void {
+    this.muteCountInMetronome = muted;
+    if (muted && this.status === 'count-in') {
+      this.metronomeSynth?.releaseAll();
+    }
   }
 
   public isStandaloneMetronomeRunning(): boolean {
@@ -648,12 +660,14 @@ export class ScoreAudioPlayer {
           const beatNum = clickIdx + 1;
 
           scheduleGuarded(unitsToTicks(unitPos), (time) => {
-            // 預備拍固定發出節拍提示音以協助抓準進拍，不受正式播放節拍器靜音影響
-            safeTriggerMetronome(
-              isAccent ? 'C6' : 'G5',
-              time,
-              isAccent ? 0.9 : 0.55
-            );
+            // 預備拍預設發出節拍提示音以協助抓準進拍；若使用者於錄音防呆開啟靜音節拍器則改為僅視覺閃爍
+            if (!this.muteCountInMetronome) {
+              safeTriggerMetronome(
+                isAccent ? 'C6' : 'G5',
+                time,
+                isAccent ? 0.9 : 0.55
+              );
+            }
             Tone.getDraw().schedule(() => {
               if (mySession !== this.sessionId || this.status !== 'count-in') return;
               this.callbacks.onCountInBeat?.(beatNum, totalCountInClicks);

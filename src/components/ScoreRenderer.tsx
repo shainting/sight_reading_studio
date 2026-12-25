@@ -41,11 +41,22 @@ import {
   type VoiceId,
 } from '@/engine/types';
 import {
+  formatAccidentalGlyph,
   formatBeatGrouping,
   getEventAnnotationLabel,
   getMainBeatUnitsInMeasure,
   KEY_SIGNATURES,
 } from '@/engine/musicTheory';
+import type {
+  AssessmentResult,
+  AssessmentVerdict,
+  NoteAssessment,
+} from '@/engine/assessmentTypes';
+import {
+  formatNoteAssessmentTooltip,
+  type MeasureBound,
+  type NoteDiagnosticSummary,
+} from '@/engine/pianoRollAlignment';
 import {
   buildRowSmoothTrack,
   evaluateRowSmoothX,
@@ -56,6 +67,8 @@ import {
   type PlaybackCursor,
   type PlaybackStatus,
 } from '@/engine/audioPlayer';
+
+export type ScoreLayoutMode = 'multiline' | 'singleline';
 
 export interface ScoreRendererProps {
   score: GeneratedScore;
@@ -79,6 +92,47 @@ export interface ScoreRendererProps {
   onNoteClick?: (event: ScoreEvent, voiceId: VoiceId) => void;
   /** 正在試聽閃爍高亮的事件 ID */
   previewedEventId?: string | null;
+  /** 可選之視唱自動評分結果（依 noteId 上色、繪製漏唱紅叉與啟用單音診斷 Tooltip） */
+  assessmentResult?: AssessmentResult | null;
+  /** 排版模式：'multiline'（預設多行自動換行）| 'singleline'（全部小節單行展開供 Piano Roll 對齊） */
+  layoutMode?: ScoreLayoutMode;
+  /** 單行模式渲染完成時回傳各小節實際 X 邊界與 SVG 總寬高，供下方 Piano Roll 逐小節對齊 */
+  onMeasureBoundsChange?: (
+    bounds: MeasureBound[],
+    totalWidth: number,
+    totalHeight: number
+  ) => void;
+  /** 是否隱藏內部紅色游標層（由外部雙層對齊容器統一繪製貫穿游標時設為 true） */
+  hideInternalCursor?: boolean;
+  /** 結果頁重播錄音時由外部傳入的對齊樂譜秒數（供多行五線譜視圖同步滑動紅色游標） */
+  externalPlayheadSec?: number | null;
+  /** 搭配 externalPlayheadSec 使用之單一小節秒數 */
+  externalMeasureDurationSec?: number | null;
+}
+
+const VERDICT_CSS_CLASSES: Readonly<Record<AssessmentVerdict, string>> = {
+  correct: 'vf-assess-correct',
+  wrong: 'vf-assess-wrong',
+  intonation_error: 'vf-assess-intonation',
+  early_or_late: 'vf-assess-timing',
+  missing: 'vf-assess-missing',
+};
+
+const ALL_ASSESSMENT_CSS_CLASSES = Object.values(VERDICT_CSS_CLASSES);
+
+const TOOLTIP_DOT_CLASSES: Readonly<Record<AssessmentVerdict, string>> = {
+  correct: 'bg-emerald-500',
+  wrong: 'bg-rose-500',
+  intonation_error: 'bg-orange-500',
+  early_or_late: 'bg-amber-500',
+  missing: 'bg-slate-400',
+};
+
+interface NoteTooltipState {
+  noteId: string;
+  xPx: number;
+  yPx: number;
+  summary: NoteDiagnosticSummary;
 }
 
 interface CursorAnchor {
@@ -304,6 +358,27 @@ function interpolateXInMeasure(
   return prevPoint.x + (nextPoint.x - prevPoint.x) * ratio;
 }
 
+/**
+ * 計算單行模式（layoutMode="singleline"）各小節之實際寬度陣列：
+ * 依拍號基底寬度與每小節實際音符事件密度分配合理寬度，並對第 0 小節加上譜號／調號／拍號補償。
+ */
+function computeSingleLineMeasureWidths(score: GeneratedScore): number[] {
+  const keyAccidentalCount = Math.abs(KEY_SIGNATURES[score.resolvedKey].fifths);
+  const keySigExtra = keyAccidentalCount >= 4 ? (keyAccidentalCount - 2) * 11 : 0;
+  const firstMeasureExtra = 92 + keySigExtra;
+  const baseWidth = Math.max(200, Math.round(score.unitsPerMeasure * 4.4));
+
+  return score.measures.map((measure, idx) => {
+    const maxEvents = measure.voices.reduce(
+      (maxCount, v) => Math.max(maxCount, v.events.length),
+      1
+    );
+    const densityExtra = Math.max(0, maxEvents - 4) * 16;
+    const endBarExtra = idx === score.measures.length - 1 ? 14 : 0;
+    return baseWidth + densityExtra + (idx === 0 ? firstMeasureExtra : 0) + endBarExtra;
+  });
+}
+
 export function ScoreRenderer({
   score,
   cursor,
@@ -317,10 +392,20 @@ export function ScoreRenderer({
   satbMixer,
   onNoteClick,
   previewedEventId = null,
+  assessmentResult = null,
+  layoutMode = 'multiline',
+  onMeasureBoundsChange,
+  hideInternalCursor = false,
+  externalPlayheadSec = null,
+  externalMeasureDurationSec = null,
 }: ScoreRendererProps) {
   const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const scoreHostRef = useRef<HTMLDivElement | null>(null);
   const svgContainerRef = useRef<HTMLDivElement | null>(null);
   const vexSvgRef = useRef<SVGSVGElement | null>(null);
+  const assessmentMarksGroupRef = useRef<SVGGElement | null>(null);
+  const onMeasureBoundsChangeRef = useRef(onMeasureBoundsChange);
+  onMeasureBoundsChangeRef.current = onMeasureBoundsChange;
   // 供 60fps 每拍平順模式直接操作 SVG 游標，避免高頻觸發 React 重繪
   const cursorSvgRef = useRef<SVGSVGElement | null>(null);
   const cursorGroupRef = useRef<SVGGElement | null>(null);
@@ -328,6 +413,7 @@ export function ScoreRenderer({
   const cursorDotRef = useRef<SVGCircleElement | null>(null);
 
   const [availableWidth, setAvailableWidth] = useState<number>(1200);
+  const [noteTooltip, setNoteTooltip] = useState<NoteTooltipState | null>(null);
 
   const cursorMapRef = useRef<Map<number, CursorAnchor>>(new Map());
   const measureLayoutMapRef = useRef<Map<number, MeasureCursorLayout>>(new Map());
@@ -366,16 +452,40 @@ export function ScoreRenderer({
     return () => observer.disconnect();
   }, []);
 
-  // 計算無水平捲軸縮放幾何：
-  // - 縮小或中等倍率：依拍號基準寬度置中等比縮放，零重繪 60fps
-  // - 放大超過全視窗寬度時：顯示寬度貼齊視窗全寬（0 水平捲軸），邏輯寬度等比縮小並自動重排每行小節數
-  const scaleFactor = Math.max(0.5, Math.min(2.0, zoom / 100));
+  const isSingleLine = layoutMode === 'singleline';
+
+  // 計算無水平捲軸縮放幾何（單行模式則維持 scale = 1、全部小節排於同一水平行供外部捲動容器對齊）
+  const scaleFactor = isSingleLine ? 1 : Math.max(0.5, Math.min(2.0, zoom / 100));
+  const singleLineMeasureWidths = useMemo(
+    () => (isSingleLine ? computeSingleLineMeasureWidths(score) : null),
+    [isSingleLine, score]
+  );
+  const singleLineMarginX = score.isSatb ? 34 : score.isGrandStaff ? 24 : 14;
+  const singleLineTotalWidth = useMemo(() => {
+    if (!singleLineMeasureWidths) return BASE_SCORE_WIDTH;
+    const sum = singleLineMeasureWidths.reduce((acc, w) => acc + w, 0);
+    return sum + singleLineMarginX * 2;
+  }, [singleLineMeasureWidths, singleLineMarginX]);
+
   const baseScoreWidth = resolveBaseScoreWidth(score.unitsPerMeasure);
-  const exceedsViewport = baseScoreWidth * scaleFactor > availableWidth;
-  const logicalWidth = exceedsViewport
-    ? Math.max(260, Math.floor(availableWidth / scaleFactor))
-    : baseScoreWidth;
-  const measuresPerRow = resolveMeasuresPerRow(logicalWidth, score.unitsPerMeasure);
+  const exceedsViewport = !isSingleLine && baseScoreWidth * scaleFactor > availableWidth;
+  const logicalWidth = isSingleLine
+    ? singleLineTotalWidth
+    : exceedsViewport
+      ? Math.max(260, Math.floor(availableWidth / scaleFactor))
+      : baseScoreWidth;
+  const measuresPerRow = isSingleLine
+    ? Math.max(1, score.measures.length)
+    : resolveMeasuresPerRow(logicalWidth, score.unitsPerMeasure);
+
+  const noteAssessmentMap = useMemo(() => {
+    const map = new Map<string, NoteAssessment>();
+    if (!assessmentResult) return map;
+    for (const nr of assessmentResult.noteResults) {
+      map.set(nr.noteId, nr);
+    }
+    return map;
+  }, [assessmentResult]);
 
   // 主渲染 Effect：僅在 score、logicalWidth、measuresPerRow、noteAnnotation 或 showHarmonyHints 變更時重建 VexFlow SVG
   useEffect(() => {
@@ -429,6 +539,8 @@ export function ScoreRenderer({
     } else {
       vexSvgRef.current = null;
     }
+    assessmentMarksGroupRef.current = null;
+    const collectedMeasureBounds: MeasureBound[] = [];
 
     const usableRowWidth = Math.max(180, svgWidth - marginX * 2);
     const beamGroups = getBeamGroups(
@@ -490,7 +602,12 @@ export function ScoreRenderer({
         const isRowStart = col === 0;
         const isFirstOverall = mIdx === 0;
         const isLastOverall = mIdx === totalMeasures - 1;
-        const mWidth = isRowStart ? firstMeasureWidth : regularMeasureWidth;
+        const mWidth =
+          isSingleLine && singleLineMeasureWidths
+            ? singleLineMeasureWidths[mIdx]
+            : isRowStart
+              ? firstMeasureWidth
+              : regularMeasureWidth;
 
         const eventNoteMap = new Map<string, StaveNote>();
         const measureGroups: SVGElement[] = [];
@@ -1154,6 +1271,14 @@ export function ScoreRenderer({
         }
 
         measureGroupMapRef.current.set(mIdx, measureGroups);
+        const builtLayout = measureLayoutMapRef.current.get(mIdx);
+        collectedMeasureBounds.push({
+          measureIndex: mIdx,
+          x: currentX,
+          width: mWidth,
+          noteStartX: builtLayout?.noteStartX ?? currentX,
+          noteEndX: builtLayout?.noteEndX ?? currentX + mWidth,
+        });
         currentX += mWidth;
       }
 
@@ -1249,8 +1374,34 @@ export function ScoreRenderer({
       }
     }
 
+    // 在 VexFlow SVG 頂層預留評分錯誤標記（如漏唱紅叉 ✕）專用群組
+    if (vexSvgRef.current) {
+      const marksGroup = document.createElementNS(SVG_NS, 'g');
+      marksGroup.setAttribute('class', 'vf-assessment-marks pointer-events-none');
+      marksGroup.setAttribute('data-assessment-marks', 'true');
+      vexSvgRef.current.appendChild(marksGroup);
+      assessmentMarksGroupRef.current = marksGroup;
+    }
+
     setSvgDimensions({ width: svgWidth, height: svgHeight });
-  }, [score, logicalWidth, measuresPerRow, noteAnnotation, showMeasureNumbers, showHarmonyHints]);
+
+    if (isSingleLine) {
+      onMeasureBoundsChangeRef.current?.(
+        collectedMeasureBounds,
+        svgWidth,
+        svgHeight
+      );
+    }
+  }, [
+    score,
+    logicalWidth,
+    measuresPerRow,
+    noteAnnotation,
+    showMeasureNumbers,
+    showHarmonyHints,
+    isSingleLine,
+    singleLineMeasureWidths,
+  ]);
 
   // 輕量更新 Effect A：依 cursorMode（每拍移動 / 每音符移動 / 關閉）即時計算游標、音符高亮與消失小節
   useEffect(() => {
@@ -1490,12 +1641,194 @@ export function ScoreRenderer({
     prevPreviewIdRef.current = previewedEventId;
   }, [previewedEventId, score, logicalWidth, measuresPerRow, noteAnnotation, showMeasureNumbers, showHarmonyHints]);
 
-  // 事件委派：點擊任意非休止音符即時試聽該音符（或和弦）音高
-  const handleSvgClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!onNoteClick) return;
+  // 輕量更新 Effect E：視唱自動評分音符著色與漏唱（missing）紅色叉號 ✕ 繪製（切換嚴格度零重建）
+  useEffect(() => {
+    // 1. 先清除所有既有評分著色 class 與紅叉標記
+    noteElementMapRef.current.forEach((el) => {
+      for (const cls of ALL_ASSESSMENT_CSS_CLASSES) {
+        el.classList.remove(cls);
+      }
+      el.removeAttribute('data-assessment-verdict');
+    });
+
+    const marksGroup = assessmentMarksGroupRef.current;
+    if (marksGroup) {
+      marksGroup.innerHTML = '';
+    }
+
+    if (!assessmentResult) {
+      setNoteTooltip(null);
+      return;
+    }
+
+    for (const nr of assessmentResult.noteResults) {
+      const el = noteElementMapRef.current.get(nr.noteId);
+      if (!el) continue;
+
+      const cssClass = VERDICT_CSS_CLASSES[nr.verdict];
+      el.classList.add(cssClass);
+      el.setAttribute('data-assessment-verdict', nr.verdict);
+
+      // 漏唱（missing）於該音符正上方繪製醒目紅色叉號 ✕（SVG 向量繪製，跨平台無缺字）
+      if (nr.verdict === 'missing' && marksGroup && el instanceof SVGGraphicsElement) {
+        try {
+          const bbox = el.getBBox();
+          const cx = bbox.x + bbox.width / 2;
+          const cy = Math.max(12, bbox.y - 11);
+          const half = 4.6;
+
+          const markG = document.createElementNS(SVG_NS, 'g');
+          markG.setAttribute('data-missing-mark-for', nr.noteId);
+
+          const bg = document.createElementNS(SVG_NS, 'circle');
+          bg.setAttribute('cx', cx.toFixed(1));
+          bg.setAttribute('cy', cy.toFixed(1));
+          bg.setAttribute('r', '7.2');
+          bg.setAttribute('fill', '#ffffff');
+          bg.setAttribute('fill-opacity', '0.9');
+          bg.setAttribute('stroke', '#fecdd3');
+          bg.setAttribute('stroke-width', '1');
+          markG.appendChild(bg);
+
+          const line1 = document.createElementNS(SVG_NS, 'line');
+          line1.setAttribute('x1', (cx - half).toFixed(1));
+          line1.setAttribute('y1', (cy - half).toFixed(1));
+          line1.setAttribute('x2', (cx + half).toFixed(1));
+          line1.setAttribute('y2', (cy + half).toFixed(1));
+          line1.setAttribute('stroke', '#dc2626');
+          line1.setAttribute('stroke-width', '2.1');
+          line1.setAttribute('stroke-linecap', 'round');
+          markG.appendChild(line1);
+
+          const line2 = document.createElementNS(SVG_NS, 'line');
+          line2.setAttribute('x1', (cx + half).toFixed(1));
+          line2.setAttribute('y1', (cy - half).toFixed(1));
+          line2.setAttribute('x2', (cx - half).toFixed(1));
+          line2.setAttribute('y2', (cy + half).toFixed(1));
+          line2.setAttribute('stroke', '#dc2626');
+          line2.setAttribute('stroke-width', '2.1');
+          line2.setAttribute('stroke-linecap', 'round');
+          markG.appendChild(line2);
+
+          marksGroup.appendChild(markG);
+        } catch {
+          // 忽略尚未掛載完成導致 getBBox 例外
+        }
+      }
+    }
+  }, [
+    assessmentResult,
+    score,
+    logicalWidth,
+    measuresPerRow,
+    noteAnnotation,
+    showMeasureNumbers,
+    showHarmonyHints,
+    isSingleLine,
+  ]);
+
+  // 輕量更新 Effect F：結果頁重播錄音時由 externalPlayheadSec 驅動多行五線譜游標同步滑動
+  useEffect(() => {
+    if (hideInternalCursor) return;
+    if (
+      externalPlayheadSec === null ||
+      externalPlayheadSec === undefined ||
+      !externalMeasureDurationSec ||
+      externalMeasureDurationSec <= 0
+    ) {
+      return;
+    }
+
+    const totalMeasures = score.measures.length;
+    const continuousMeasure = Math.max(
+      0,
+      Math.min(totalMeasures - 0.0001, externalPlayheadSec / externalMeasureDurationSec)
+    );
+    const mIdx = Math.min(totalMeasures - 1, Math.floor(continuousMeasure));
+    const unitInMeasure = (continuousMeasure - mIdx) * score.unitsPerMeasure;
+    const globalUnit = mIdx * score.unitsPerMeasure + unitInMeasure;
+    const layout = measureLayoutMapRef.current.get(mIdx);
+    if (!layout) return;
+
+    const rowTrack = rowTrackMapRef.current.get(layout.rowIndex);
+    const resolvedX = rowTrack
+      ? evaluateRowSmoothX(rowTrack, globalUnit)
+      : interpolateXInMeasure(layout, unitInMeasure, score.unitsPerMeasure);
+
+    setCursorCoords({
+      x: resolvedX,
+      topY: layout.topY,
+      bottomY: layout.bottomY,
+      measureIndex: mIdx,
+    });
+  }, [
+    externalPlayheadSec,
+    externalMeasureDurationSec,
+    hideInternalCursor,
+    score,
+    logicalWidth,
+    measuresPerRow,
+  ]);
+
+  const resolveTooltipForElement = (noteGroup: Element): NoteTooltipState | null => {
+    if (!assessmentResult || noteAssessmentMap.size === 0) return null;
+    const eventId = noteGroup.getAttribute('data-event-id');
+    if (!eventId) return null;
+    const assessment = noteAssessmentMap.get(eventId);
+    if (!assessment) return null;
+
+    const hostEl = scoreHostRef.current;
+    if (!hostEl) return null;
+    const hostRect = hostEl.getBoundingClientRect();
+    const noteRect = noteGroup.getBoundingClientRect();
+
+    const found = eventDataMapRef.current.get(eventId);
+    const targetPitch =
+      found && found.event.pitches.length > 0
+        ? found.event.pitches[found.event.pitches.length - 1]
+        : null;
+    const pitchLabel = targetPitch
+      ? `${targetPitch.step}${formatAccidentalGlyph(targetPitch.accidental)}${targetPitch.octave}`
+      : undefined;
+
+    return {
+      noteId: eventId,
+      xPx: noteRect.left - hostRect.left + noteRect.width / 2,
+      yPx: Math.max(8, noteRect.top - hostRect.top - 8),
+      summary: formatNoteAssessmentTooltip(assessment, pitchLabel),
+    };
+  };
+
+  // 滑鼠懸停已評分音符時顯示單音診斷 Tooltip
+  const handleSvgMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!assessmentResult) return;
     const target = e.target as Element | null;
     const noteGroup = target?.closest('[data-event-id]');
-    if (!noteGroup) return;
+    if (!noteGroup) {
+      if (noteTooltip) setNoteTooltip(null);
+      return;
+    }
+    const eventId = noteGroup.getAttribute('data-event-id');
+    if (eventId && noteTooltip?.noteId === eventId) return;
+    const next = resolveTooltipForElement(noteGroup);
+    setNoteTooltip(next);
+  };
+
+  // 事件委派：點擊任意非休止音符即時試聽該音符（或和弦）音高；評分模式下同時顯示單音診斷 Tooltip
+  const handleSvgClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as Element | null;
+    const noteGroup = target?.closest('[data-event-id]');
+    if (!noteGroup) {
+      if (noteTooltip) setNoteTooltip(null);
+      return;
+    }
+
+    if (assessmentResult) {
+      const nextTooltip = resolveTooltipForElement(noteGroup);
+      setNoteTooltip(nextTooltip);
+    }
+
+    if (!onNoteClick) return;
     const eventId = noteGroup.getAttribute('data-event-id');
     if (!eventId) return;
     const found = eventDataMapRef.current.get(eventId);
@@ -1504,15 +1837,16 @@ export function ScoreRenderer({
     }
   };
 
-  const scaledWidth = Math.min(
-    availableWidth,
-    Math.round(svgDimensions.width * scaleFactor)
-  );
-  const scaledHeight = Math.round(
-    svgDimensions.height * (scaledWidth / Math.max(1, svgDimensions.width))
-  );
+  const scaledWidth = isSingleLine
+    ? svgDimensions.width
+    : Math.min(availableWidth, Math.round(svgDimensions.width * scaleFactor));
+  const scaledHeight = isSingleLine
+    ? svgDimensions.height
+    : Math.round(
+        svgDimensions.height * (scaledWidth / Math.max(1, svgDimensions.width))
+      );
 
-  // 即時同步 VexFlow SVG 向量縮放尺寸（永遠 <= availableWidth，徹底消除左右捲軸）
+  // 即時同步 VexFlow SVG 向量縮放尺寸（多行模式永遠 <= availableWidth；單行模式維持 1:1 實際像素寬度）
   useEffect(() => {
     const svg = vexSvgRef.current;
     if (!svg) return;
@@ -1520,16 +1854,32 @@ export function ScoreRenderer({
     svg.setAttribute('height', String(scaledHeight));
     svg.style.width = `${scaledWidth}px`;
     svg.style.height = `${scaledHeight}px`;
-  }, [scaledWidth, scaledHeight, score, logicalWidth, measuresPerRow, noteAnnotation, showMeasureNumbers, showHarmonyHints]);
+  }, [
+    scaledWidth,
+    scaledHeight,
+    score,
+    logicalWidth,
+    measuresPerRow,
+    noteAnnotation,
+    showMeasureNumbers,
+    showHarmonyHints,
+    isSingleLine,
+  ]);
 
+  const hasExternalPlayhead =
+    externalPlayheadSec !== null && externalPlayheadSec !== undefined;
   const showOverlayLine = useMemo(
-    () => cursorMode !== 'off' && cursorCoords !== null,
-    [cursorMode, cursorCoords]
+    () =>
+      !hideInternalCursor &&
+      (hasExternalPlayhead || cursorMode !== 'off') &&
+      cursorCoords !== null,
+    [hideInternalCursor, hasExternalPlayhead, cursorMode, cursorCoords]
   );
 
   // 比照 SRF 參考影片採用高對比鮮紅豎線（預備拍停靠時柔和半透明提示）
   const cursorStrokeColor = cursorCoords?.isStandby ? '#ef4444' : '#dc2626';
   const renderedCursorX =
+    !hasExternalPlayhead &&
     cursorMode === 'beat_smooth' &&
     (playbackStatus === 'playing' || playbackStatus === 'count-in') &&
     smoothXRef.current !== null &&
@@ -1538,10 +1888,17 @@ export function ScoreRenderer({
       : cursorCoords?.x ?? 0;
 
   return (
-    <div ref={wrapperRef} className="relative w-full overflow-x-hidden">
+    <div
+      ref={wrapperRef}
+      className={
+        isSingleLine ? 'relative overflow-visible' : 'relative w-full overflow-x-hidden'
+      }
+    >
       <div
-        className="relative mx-auto"
+        ref={scoreHostRef}
+        className={isSingleLine ? 'relative' : 'relative mx-auto'}
         data-score-zoom={zoom}
+        data-layout-mode={layoutMode}
         data-measures-per-row={measuresPerRow}
         style={{ width: scaledWidth, height: scaledHeight }}
       >
@@ -1549,9 +1906,33 @@ export function ScoreRenderer({
         <div
           ref={svgContainerRef}
           onClick={handleSvgClick}
+          onMouseMove={handleSvgMouseMove}
+          onMouseLeave={() => setNoteTooltip(null)}
           className="score-svg-host select-none"
           aria-label="五線譜視奏樂譜（點擊音符可試聽音高）"
         />
+
+        {/* 單音評分診斷浮動 Tooltip（滑鼠移過或點擊已評分音符時顯示） */}
+        {noteTooltip && (
+          <div
+            role="tooltip"
+            data-testid="score-note-diagnostic-tooltip"
+            className="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-full rounded-xl border border-slate-200 bg-slate-900/95 px-3 py-1.5 text-xs text-white shadow-lg backdrop-blur-xs"
+            style={{
+              left: Math.max(120, Math.min(scaledWidth - 120, noteTooltip.xPx)),
+              top: noteTooltip.yPx,
+              maxWidth: 320,
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <div className="flex items-center gap-1.5 font-semibold">
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${TOOLTIP_DOT_CLASSES[noteTooltip.summary.verdict]}`}
+              />
+              <span>{noteTooltip.summary.headline}</span>
+            </div>
+          </div>
+        )}
 
         {/* 獨立疊加的輕量 SVG 游標層（與五線譜共用 viewBox，縮放時 100% 像素對齊） */}
         {showOverlayLine && cursorCoords && (

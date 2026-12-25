@@ -18,6 +18,47 @@ body {
   font-family: var(--font-geist-sans), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
+/* VexFlow 4 視唱評分五維度著色（符頭、符桿與附點同步上色） */
+.score-svg-host .vf-assess-correct path,
+.score-svg-host .vf-assess-correct rect,
+.score-svg-host .vf-assess-correct circle {
+  fill: #15803d;
+  stroke: #15803d;
+  transition: fill 120ms ease, stroke 120ms ease;
+}
+
+.score-svg-host .vf-assess-wrong path,
+.score-svg-host .vf-assess-wrong rect,
+.score-svg-host .vf-assess-wrong circle {
+  fill: #dc2626;
+  stroke: #dc2626;
+  transition: fill 120ms ease, stroke 120ms ease;
+}
+
+.score-svg-host .vf-assess-intonation path,
+.score-svg-host .vf-assess-intonation rect,
+.score-svg-host .vf-assess-intonation circle {
+  fill: #ea580c;
+  stroke: #ea580c;
+  transition: fill 120ms ease, stroke 120ms ease;
+}
+
+.score-svg-host .vf-assess-timing path,
+.score-svg-host .vf-assess-timing rect,
+.score-svg-host .vf-assess-timing circle {
+  fill: #d97706;
+  stroke: #d97706;
+  transition: fill 120ms ease, stroke 120ms ease;
+}
+
+.score-svg-host .vf-assess-missing path,
+.score-svg-host .vf-assess-missing rect,
+.score-svg-host .vf-assess-missing circle {
+  fill: #94a3b8;
+  stroke: #94a3b8;
+  transition: fill 120ms ease, stroke 120ms ease;
+}
+
 /* VexFlow 4 即時高亮當前播放音符 */
 .score-svg-host .vf-active-note path,
 .score-svg-host .vf-active-note rect,

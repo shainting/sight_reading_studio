@@ -5,15 +5,30 @@
  * 負責：
  * 1. 橋接 ScoreAudioPlayer 與 Zustand Store 的即時播放回呼
  * 2. 管理視奏挑戰模式的倒數讀譜計時器與倒數歸零自動開彈
- * 3. 監聽全域鍵盤快捷鍵（Space 播放／停止、T 給起音、N 下一題）
+ * 3. 管理 Auto-Assessment 自動視唱評分完整狀態機：
+ *    idle → ready → count_in → recording → analyzing → results
+ * 4. 整合收音防呆（首次耳機提示、錄音靜音節拍器、即時 RMS VU Meter）、三階段分析進度彈窗、
+ *    結果總覽面板（即時純函式重算與延遲校正微調）、錄音回放（套用 -estimatedLatencySec 對齊）
+ *    與「標準五線譜 ⇄ 單行五線譜＋逐小節對齊 Piano Roll」雙視圖切換
+ * 5. 嚴格執行音訊緩衝（Float32Array / AudioBuffer）與 Worker 資源清理
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, CheckCircle2, Keyboard, Music2, X } from 'lucide-react';
+import {
+  AlertCircle,
+  CheckCircle2,
+  Headphones,
+  Keyboard,
+  Mic,
+  Music2,
+  VolumeX,
+  X,
+} from 'lucide-react';
 import type { ScoreEvent, VocalPartId, VoiceId } from '@/engine/types';
 import { formatAccidentalGlyph, VOCAL_PARTS } from '@/engine/musicTheory';
 import { getScoreAudioPlayer } from '@/engine/audioPlayer';
 import { assessPerformance } from '@/engine/assessmentEngine';
+import { estimateGlobalLatency } from '@/engine/latencyAlignment';
 import type { AssessmentStrictness } from '@/engine/assessmentTypes';
 import type { PitchFrame } from '@/engine/pitchDetection';
 import {
@@ -21,6 +36,10 @@ import {
   SightSingingRecorder,
   type RecordedAudioResult,
 } from '@/engine/recorder';
+import {
+  RecordingPlaybackController,
+  type RecordingPlaybackMode,
+} from '@/engine/recordingPlayback';
 import {
   buildScoreTimeline,
   type ScoreTimeline,
@@ -34,17 +53,34 @@ import {
   usePracticeStore,
   type WizardStep,
 } from '@/store/usePracticeStore';
-import { PracticeToolbar } from './PracticeToolbar';
+import {
+  PracticeToolbar,
+  type AssessmentFlowState,
+} from './PracticeToolbar';
 import { ChallengeBanner } from './ChallengeBanner';
 import { ScoreRenderer } from './ScoreRenderer';
-import { PitchPianoRoll, type PitchRollStatus } from './PitchPianoRoll';
+import {
+  AssessmentProgressModal,
+  type AssessmentAnalysisStage,
+} from './AssessmentProgressModal';
+import {
+  AssessmentSummaryPanel,
+  type AssessmentResultViewMode,
+} from './AssessmentSummaryPanel';
+import { AssessmentPianoRollView } from './AssessmentPianoRollView';
+
+const HEADPHONE_TIP_STORAGE_KEY = 'sightread-studio:headphone-tip-dismissed';
+
+interface RecordedAudioBufferSnapshot {
+  pcm: Float32Array;
+  sampleRate: number;
+  durationSec: number;
+}
 
 export function PracticeStudio() {
   const {
     currentScore,
     bpm,
-    metronomeEnabled,
-    countInEnabled,
     cursorMode,
     scoreZoom,
     noteAnnotation,
@@ -78,12 +114,18 @@ export function PracticeStudio() {
 
   const playerRef = useRef<ReturnType<typeof getScoreAudioPlayer> | null>(null);
   const recorderRef = useRef<SightSingingRecorder | null>(null);
+  const recordingPlaybackRef = useRef<RecordingPlaybackController | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const workerJobIdRef = useRef<number>(0);
+
   const recordingSessionActiveRef = useRef<boolean>(false);
   const naturalEndAudioTimeRef = useRef<number | null>(null);
   const recordingTimelineRef = useRef<ScoreTimeline | null>(null);
+  const recordedAudioRef = useRef<RecordedAudioBufferSnapshot | null>(null);
 
+  const rmsRafRef = useRef<number | null>(null);
+  const playbackRafRef = useRef<number | null>(null);
+  const preparingTimerRef = useRef<number | null>(null);
   const previewTimerRef = useRef<number | null>(null);
   const tunerTimerRef = useRef<number | null>(null);
   const seedAlertTimerRef = useRef<number | null>(null);
@@ -96,12 +138,22 @@ export function PracticeStudio() {
   const [isStandaloneMetronomePlaying, setIsStandaloneMetronomePlaying] =
     useState<boolean>(false);
 
-  // 視唱錄音與離線音高分析（Piano Roll）狀態
-  const [pianoRollStatus, setPianoRollStatus] =
-    useState<PitchRollStatus | null>(null);
-  const [isWaitingCountIn, setIsWaitingCountIn] = useState<boolean>(false);
+  // Auto-Assessment 評分流程狀態機：idle → ready → count_in → recording → analyzing → results
+  const [assessmentState, setAssessmentState] =
+    useState<AssessmentFlowState>('idle');
+  const [analysisStage, setAnalysisStage] =
+    useState<AssessmentAnalysisStage>('converting');
   const [analysisProgress, setAnalysisProgress] = useState<number>(0);
-  const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const [micLevelRms, setMicLevelRms] = useState<number>(0);
+
+  // 錄音前防呆設定：耳機提示（首次進入評分模式時讀取 localStorage）、錄音時靜音節拍器（保留視覺閃爍與游標）、錄音時關閉示範音高
+  const [showHeadphoneTip, setShowHeadphoneTip] = useState<boolean>(false);
+  const [muteMetronomeDuringRecord, setMuteMetronomeDuringRecord] =
+    useState<boolean>(false);
+  const [muteGuidePitchDuringRecord, setMuteGuidePitchDuringRecord] =
+    useState<boolean>(true);
+
+  // 分析結果與快照資料
   const [activeTimeline, setActiveTimeline] = useState<ScoreTimeline | null>(
     null
   );
@@ -112,61 +164,195 @@ export function PracticeStudio() {
   const [recordedSampleRate, setRecordedSampleRate] = useState<number | null>(
     null
   );
+  const [hasRecordedAudio, setHasRecordedAudio] = useState<boolean>(false);
 
-  // 視唱評分除錯檢驗控制（純函式即時重算，不重新執行音高分析 Worker）
+  // 結果頁即時純函式重算參數（切換時不重跑 Worker）
   const [assessmentStrictness, setAssessmentStrictness] =
     useState<AssessmentStrictness>('moderate');
+  const [octaveTolerance, setOctaveTolerance] = useState<boolean>(true);
   const [autoCalibrateLatency, setAutoCalibrateLatency] =
     useState<boolean>(true);
-  const [octaveTolerance, setOctaveTolerance] = useState<boolean>(true);
+  const [manualLatencyMs, setManualLatencyMs] = useState<number>(0);
 
+  // 結果頁視圖切換與錄音回放狀態
+  const [resultViewMode, setResultViewMode] =
+    useState<AssessmentResultViewMode>('score');
+  const [recordingPlaybackMode, setRecordingPlaybackMode] =
+    useState<RecordingPlaybackMode>('vocal');
+  const [isPlayingRecording, setIsPlayingRecording] = useState<boolean>(false);
+  const [playbackPlayheadSec, setPlaybackPlayheadSec] = useState<number | null>(
+    null
+  );
+
+  const handleDismissHeadphoneTip = useCallback(() => {
+    setShowHeadphoneTip(false);
+    try {
+      window.localStorage.setItem(HEADPHONE_TIP_STORAGE_KEY, '1');
+    } catch {
+      // 忽略無 localStorage 權限環境
+    }
+  }, []);
+
+  // 自動偵測延遲（純函式計算，供折疊面板顯示與一鍵恢復自動）
+  const autoDetectedLatencyMs = useMemo(() => {
+    if (assessmentState !== 'results' || !activeTimeline || pitchFrames.length === 0) {
+      return 0;
+    }
+    const sec = estimateGlobalLatency(activeTimeline.notes, pitchFrames, {
+      autoCalibrateLatency: true,
+      octaveTolerance,
+    });
+    return Math.round(sec * 1000);
+  }, [assessmentState, activeTimeline, pitchFrames, octaveTolerance]);
+
+  // 核心五維度即時評分（嚴格度／八度等效／延遲微調切換時毫秒級純函式重算，不重跑 Worker）
   const assessmentResult = useMemo(() => {
-    if (pianoRollStatus !== 'ready' || !activeTimeline) {
+    if (assessmentState !== 'results' || !activeTimeline) {
       return null;
     }
     return assessPerformance(activeTimeline.notes, pitchFrames, {
       bpm: activeTimeline.bpm,
       strictness: assessmentStrictness,
-      autoCalibrateLatency,
       octaveTolerance,
+      autoCalibrateLatency,
+      manualLatencySec: manualLatencyMs / 1000,
     });
   }, [
-    pianoRollStatus,
+    assessmentState,
     activeTimeline,
     pitchFrames,
     assessmentStrictness,
-    autoCalibrateLatency,
     octaveTolerance,
+    autoCalibrateLatency,
+    manualLatencyMs,
   ]);
 
-  // 安全終止背景音高分析 Worker
+  // 還原 ScoreAudioPlayer 執行期靜音覆寫回 Store 原始設定
+  const restoreAudioPlayerSettingsFromStore = useCallback(() => {
+    const player = playerRef.current;
+    if (!player) return;
+    const st = usePracticeStore.getState();
+    player.setRecordingMode(false);
+    player.setMuteCountInMetronome(false);
+    player.setMetronomeEnabled(st.metronomeEnabled);
+    player.setPitchSoundEnabled(st.pitchSoundEnabled);
+  }, []);
+
+  // 停止錄音期間即時 RMS 監測迴圈
+  const stopRmsPolling = useCallback(() => {
+    if (rmsRafRef.current !== null) {
+      window.cancelAnimationFrame(rmsRafRef.current);
+      rmsRafRef.current = null;
+    }
+    setMicLevelRms(0);
+  }, []);
+
+  // 啟動錄音期間即時 RMS 監測迴圈（約 24fps 節流更新工具列 VU Meter）
+  const startRmsPolling = useCallback(() => {
+    stopRmsPolling();
+    let lastEmitTs = 0;
+    const loop = (now: number) => {
+      if (!recordingSessionActiveRef.current) {
+        rmsRafRef.current = null;
+        setMicLevelRms(0);
+        return;
+      }
+      if (now - lastEmitTs >= 42) {
+        lastEmitTs = now;
+        const rms = recorderRef.current?.getLatestRms() ?? 0;
+        setMicLevelRms(rms);
+      }
+      rmsRafRef.current = window.requestAnimationFrame(loop);
+    };
+    rmsRafRef.current = window.requestAnimationFrame(loop);
+  }, [stopRmsPolling]);
+
+  // 停止結果頁錄音回放與游標動畫
+  const stopRecordingPlayback = useCallback(() => {
+    if (playbackRafRef.current !== null) {
+      window.cancelAnimationFrame(playbackRafRef.current);
+      playbackRafRef.current = null;
+    }
+    recordingPlaybackRef.current?.stop();
+    setIsPlayingRecording(false);
+    setPlaybackPlayheadSec(null);
+  }, []);
+
+  // 安全終止背景音高分析 Worker（並遞增 jobId 忽略任何過期訊息）
   const terminatePitchWorker = useCallback(() => {
     workerJobIdRef.current += 1;
+    if (preparingTimerRef.current !== null) {
+      window.clearTimeout(preparingTimerRef.current);
+      preparingTimerRef.current = null;
+    }
     if (workerRef.current) {
       workerRef.current.terminate();
       workerRef.current = null;
     }
   }, []);
 
-  // 將錄音完成的 PCM 交付 Web Worker 進行離線音高萃取
+  // 完整釋放錄音 PCM、AudioBuffer、進行中回放／錄音與 Worker（防止記憶體洩漏）
+  const releaseAssessmentAudioResources = useCallback(() => {
+    recordingSessionActiveRef.current = false;
+    naturalEndAudioTimeRef.current = null;
+    recordingTimelineRef.current = null;
+
+    stopRmsPolling();
+    stopRecordingPlayback();
+    terminatePitchWorker();
+
+    recorderRef.current?.abort();
+    recordingPlaybackRef.current?.clearBuffer();
+    recordedAudioRef.current = null;
+    restoreAudioPlayerSettingsFromStore();
+
+    setHasRecordedAudio(false);
+    setPitchFrames([]);
+    setActiveTimeline(null);
+    setRecordedDurationSec(undefined);
+    setRecordedSampleRate(null);
+    setAnalysisProgress(0);
+    setAnalysisStage('converting');
+  }, [
+    stopRmsPolling,
+    stopRecordingPlayback,
+    terminatePitchWorker,
+    restoreAudioPlayerSettingsFromStore,
+  ]);
+
+  // 三階段離線分析流程：Converting Audio → Analyzing Sound (Worker 0~100%) → Preparing Results
   const runPitchAnalysisInWorker = useCallback(
     (recorded: RecordedAudioResult, timeline: ScoreTimeline) => {
       terminatePitchWorker();
+      stopRecordingPlayback();
 
       if (recorded.pcm.length === 0) {
-        setPianoRollStatus('error');
-        setAnalysisError('未擷取到有效音訊資料，請確認麥克風音量後重試。');
+        recordedAudioRef.current = null;
+        setHasRecordedAudio(false);
+        setAssessmentState('ready');
+        setRecorderAlert('未擷取到有效音訊資料，請確認麥克風收音音量後重試。');
         return;
       }
 
       const jobId = workerJobIdRef.current;
+
+      // 階段 1：Converting Audio（保留獨立副本供結果頁重播，另建一份 Transferable 傳給 Worker）
+      setAssessmentState('analyzing');
+      setAnalysisStage('converting');
+      setAnalysisProgress(0);
       setActiveTimeline(timeline);
       setRecordedDurationSec(recorded.durationSec);
       setRecordedSampleRate(recorded.sampleRate);
       setPitchFrames([]);
-      setAnalysisProgress(0);
-      setAnalysisError(null);
-      setPianoRollStatus('analyzing');
+
+      const playbackCopy = new Float32Array(recorded.pcm.length);
+      playbackCopy.set(recorded.pcm);
+      recordedAudioRef.current = {
+        pcm: playbackCopy,
+        sampleRate: recorded.sampleRate,
+        durationSec: recorded.durationSec,
+      };
+      setHasRecordedAudio(true);
 
       let worker: Worker;
       try {
@@ -179,8 +365,9 @@ export function PracticeStudio() {
           err instanceof Error
             ? `無法建立音高分析 Worker：${err.message}`
             : '目前瀏覽器不支援 Web Worker 音高分析。';
-        setPianoRollStatus('error');
-        setAnalysisError(msg);
+        releaseAssessmentAudioResources();
+        setAssessmentState('idle');
+        setRecorderAlert(msg);
         return;
       }
 
@@ -191,56 +378,81 @@ export function PracticeStudio() {
         if (!data || data.jobId !== workerJobIdRef.current) return;
 
         if (data.type === 'progress') {
+          setAnalysisStage('analyzing');
           setAnalysisProgress(data.percent);
         } else if (data.type === 'result') {
-          setPitchFrames(data.frames);
+          worker.terminate();
+          if (workerRef.current === worker) {
+            workerRef.current = null;
+          }
+
+          // 階段 3：Preparing Results（預估全域延遲並同步初始手動校正值，接著進入 results）
           setAnalysisProgress(100);
-          setPianoRollStatus('ready');
-          worker.terminate();
-          if (workerRef.current === worker) {
-            workerRef.current = null;
-          }
+          setAnalysisStage('preparing');
+
+          const detectedSec = estimateGlobalLatency(timeline.notes, data.frames, {
+            autoCalibrateLatency: true,
+            octaveTolerance: true,
+          });
+          const detectedMs = Math.round(detectedSec * 1000);
+
+          setPitchFrames(data.frames);
+          setAutoCalibrateLatency(true);
+          setManualLatencyMs(detectedMs);
+
+          preparingTimerRef.current = window.setTimeout(() => {
+            preparingTimerRef.current = null;
+            if (jobId !== workerJobIdRef.current) return;
+            setAssessmentState('results');
+          }, 160);
         } else if (data.type === 'error') {
-          setAnalysisError(data.message);
-          setPianoRollStatus('error');
           worker.terminate();
           if (workerRef.current === worker) {
             workerRef.current = null;
           }
+          releaseAssessmentAudioResources();
+          setAssessmentState('idle');
+          setRecorderAlert(data.message || '離線音高分析失敗，請再試一次。');
         }
       };
 
       worker.onerror = (event) => {
         if (jobId !== workerJobIdRef.current) return;
-        setAnalysisError(
-          event.message || '離線音高分析 Worker 執行時發生錯誤。'
-        );
-        setPianoRollStatus('error');
         worker.terminate();
         if (workerRef.current === worker) {
           workerRef.current = null;
         }
+        releaseAssessmentAudioResources();
+        setAssessmentState('idle');
+        setRecorderAlert(
+          event.message || '離線音高分析 Worker 執行時發生錯誤。'
+        );
       };
 
+      // 階段 2：Analyzing Sound（零拷貝轉移 recorded.pcm.buffer 予背景 Worker）
+      setAnalysisStage('analyzing');
       const request: PitchWorkerRequest = {
         type: 'analyze',
         jobId,
         pcm: recorded.pcm,
         sampleRate: recorded.sampleRate,
       };
-      // 以 Transferable 零拷貝傳送 Float32Array 底層緩衝，避免卡頓主執行緒
       worker.postMessage(request, [recorded.pcm.buffer]);
     },
-    [terminatePitchWorker]
+    [
+      terminatePitchWorker,
+      stopRecordingPlayback,
+      releaseAssessmentAudioResources,
+    ]
   );
 
-  // 結束目前錄音（支援曲目自然結束或使用者手動停止）並立即啟動分析
+  // 結束目前錄音（曲目自然結束或使用者提前停止）並觸發三階段分析
   const finalizeRecordingSession = useCallback(
     (endAudioTimeSec?: number | null) => {
       if (!recordingSessionActiveRef.current) return;
       recordingSessionActiveRef.current = false;
-      playerRef.current?.setRecordingMode(false);
-      setIsWaitingCountIn(false);
+      stopRmsPolling();
+      restoreAudioPlayerSettingsFromStore();
 
       const recorder = recorderRef.current;
       const timeline = recordingTimelineRef.current;
@@ -249,45 +461,35 @@ export function PracticeStudio() {
       if (!recorder) return;
 
       if (!recorder.hasReachedScoreStart()) {
-        // 尚在預備拍就手動停止：取消錄音並釋放麥克風，不進入分析
         recorder.abort();
-        setPianoRollStatus(null);
-        setRecorderAlert('已於預備拍期間取消錄音。');
+        setAssessmentState('ready');
+        setRecorderAlert('已於預備拍期間停止錄音，可重新點擊開始錄音評分。');
         return;
       }
 
       const recorded = recorder.stop(endAudioTimeSec);
       if (timeline) {
         runPitchAnalysisInWorker(recorded, timeline);
+      } else {
+        setAssessmentState('ready');
       }
     },
-    [runPitchAnalysisInWorker]
+    [
+      stopRmsPolling,
+      restoreAudioPlayerSettingsFromStore,
+      runPitchAnalysisInWorker,
+    ]
   );
 
-  // 中止錄音與分析（切題、返回設定或元件卸載時呼叫）
-  const cancelRecordingAndAnalysis = useCallback(() => {
-    recordingSessionActiveRef.current = false;
-    naturalEndAudioTimeRef.current = null;
-    recordingTimelineRef.current = null;
-    playerRef.current?.setRecordingMode(false);
-    recorderRef.current?.abort();
-    terminatePitchWorker();
-    setIsWaitingCountIn(false);
-    setPianoRollStatus(null);
-    setPitchFrames([]);
-    setActiveTimeline(null);
-    setRecordedDurationSec(undefined);
-    setRecordedSampleRate(null);
-    setAnalysisProgress(0);
-    setAnalysisError(null);
-  }, [terminatePitchWorker]);
-
-  // 1. 掛載與綁定 ScoreAudioPlayer 回呼
+  // 1. 掛載與綁定 ScoreAudioPlayer 回呼及控制器初始化
   useEffect(() => {
     const player = getScoreAudioPlayer();
     playerRef.current = player;
     if (!recorderRef.current) {
       recorderRef.current = new SightSingingRecorder();
+    }
+    if (!recordingPlaybackRef.current) {
+      recordingPlaybackRef.current = new RecordingPlaybackController();
     }
 
     player.setCallbacks({
@@ -309,7 +511,7 @@ export function PracticeStudio() {
       onScoreStartAudioTime: (audioTimeSec) => {
         if (!recordingSessionActiveRef.current) return;
         recorderRef.current?.markScoreStart(audioTimeSec);
-        setIsWaitingCountIn(false);
+        setAssessmentState('recording');
       },
       onScoreEndAudioTime: (audioTimeSec) => {
         if (!recordingSessionActiveRef.current) return;
@@ -331,16 +533,23 @@ export function PracticeStudio() {
 
     return () => {
       recordingSessionActiveRef.current = false;
+      stopRmsPolling();
+      stopRecordingPlayback();
+      terminatePitchWorker();
       player.setRecordingMode(false);
+      player.setMuteCountInMetronome(false);
       player.stop();
       recorderRef.current?.abort();
-      terminatePitchWorker();
+      recordingPlaybackRef.current?.dispose();
+      recordedAudioRef.current = null;
     };
   }, [
     setPlaybackStatus,
     setCountInBeat,
     setCursor,
     finalizeRecordingSession,
+    stopRmsPolling,
+    stopRecordingPlayback,
     terminatePitchWorker,
   ]);
 
@@ -360,12 +569,12 @@ export function PracticeStudio() {
     player.setSatbMixer(st.satbMixer);
   }, [currentScore]);
 
-  // 2b. 同步 BPM 變更（包含初次載入 localStorage 還原後）至音訊引擎
+  // 2b. 同步 BPM 變更至音訊引擎
   useEffect(() => {
     playerRef.current?.setBpm(bpm);
   }, [bpm]);
 
-  // 3. 視奏挑戰模式倒數讀譜計時器（每秒遞減，歸零自動觸發播放）
+  // 3. 視奏挑戰模式倒數讀譜計時器
   useEffect(() => {
     if (!challengeMode || challengePhase !== 'studying' || !currentScore) {
       return;
@@ -392,18 +601,268 @@ export function PracticeStudio() {
     setStudyRemainingSec,
   ]);
 
-  // 動作處理函式：播放／停止切換（播放中按下即停止並重置游標，再次按下從頭播放）
-  const handleTogglePlay = useCallback(async () => {
-    const st = usePracticeStore.getState();
-    // 若正在錄音中按下停止鍵（或 Space），視同手動結束錄音並觸發分析
-    if (recordingSessionActiveRef.current) {
-      playerRef.current?.stop();
-      finalizeRecordingSession(null);
-      if (st.challengeMode) {
-        st.setChallengePhase('idle');
+  // 動作：切換「視唱評分模式（Auto-Assessment）」
+  const handleToggleAssessmentMode = useCallback(() => {
+    if (assessmentState === 'analyzing') return;
+
+    if (assessmentState === 'idle') {
+      stopRecordingPlayback();
+      setRecorderAlert(null);
+      setResultViewMode('score');
+      try {
+        setShowHeadphoneTip(
+          window.localStorage.getItem(HEADPHONE_TIP_STORAGE_KEY) !== '1'
+        );
+      } catch {
+        setShowHeadphoneTip(true);
       }
+      setAssessmentState('ready');
       return;
     }
+
+    // 退出評分模式並釋放所有音訊／評分資源
+    playerRef.current?.stop();
+    releaseAssessmentAudioResources();
+    setRecorderAlert(null);
+    setAssessmentState('idle');
+  }, [assessmentState, stopRecordingPlayback, releaseAssessmentAudioResources]);
+
+  // 動作：開始錄音評分（ready → count_in / recording）
+  const handleStartAssessmentRecording = useCallback(async () => {
+    const player = playerRef.current;
+    const st = usePracticeStore.getState();
+    if (!player || !st.currentScore) return;
+    if (recordingSessionActiveRef.current) return;
+
+    if (!recorderRef.current) {
+      recorderRef.current = new SightSingingRecorder();
+    }
+
+    setRecorderAlert(null);
+    stopRecordingPlayback();
+    terminatePitchWorker();
+    recordingPlaybackRef.current?.clearBuffer();
+    recordedAudioRef.current = null;
+    setHasRecordedAudio(false);
+
+    player.stop();
+
+    try {
+      await player.ensureAudioUnlocked();
+      await recorderRef.current.prepareAndStart(player.getRawAudioContext());
+    } catch (error) {
+      const message =
+        error instanceof RecorderError
+          ? error.message
+          : '無法存取麥克風，請確認瀏覽器權限與裝置設定。';
+      setRecorderAlert(message);
+      setAssessmentState('ready');
+      return;
+    }
+
+    const preferredVoiceId: VoiceId | null = st.currentScore.isSatb
+      ? st.satbMixer.focusedPart
+      : null;
+    const timeline = buildScoreTimeline(st.currentScore, st.bpm, {
+      targetVoiceId: preferredVoiceId,
+    });
+
+    recordingTimelineRef.current = timeline;
+    naturalEndAudioTimeRef.current = null;
+    recordingSessionActiveRef.current = true;
+
+    // 套用錄音防呆設定（僅覆寫執行期播放器，錄音結束後自動還原 Store 原始值）
+    player.setRecordingMode(true);
+    if (muteMetronomeDuringRecord) {
+      player.setMuteCountInMetronome(true);
+      player.setMetronomeEnabled(false);
+    } else {
+      player.setMuteCountInMetronome(false);
+      player.setMetronomeEnabled(st.metronomeEnabled);
+    }
+    if (muteGuidePitchDuringRecord) {
+      player.setPitchSoundEnabled(false);
+    } else {
+      player.setPitchSoundEnabled(st.pitchSoundEnabled);
+    }
+
+    setActiveTimeline(timeline);
+    setPitchFrames([]);
+    setRecordedDurationSec(undefined);
+    setAnalysisProgress(0);
+    setAssessmentState(st.countInEnabled ? 'count_in' : 'recording');
+    startRmsPolling();
+
+    if (st.challengeMode && st.challengePhase === 'studying') {
+      st.setChallengePhase('playing');
+      st.setStudyRemainingSec(0);
+    }
+
+    try {
+      await player.play();
+    } catch (error) {
+      releaseAssessmentAudioResources();
+      setAssessmentState('ready');
+      const message =
+        error instanceof Error
+          ? `啟動錄音播放失敗：${error.message}`
+          : '啟動錄音播放失敗，請再試一次。';
+      setRecorderAlert(message);
+    }
+  }, [
+    muteMetronomeDuringRecord,
+    muteGuidePitchDuringRecord,
+    stopRecordingPlayback,
+    terminatePitchWorker,
+    startRmsPolling,
+    releaseAssessmentAudioResources,
+  ]);
+
+  // 動作：錄音中提前停止並評分
+  const handleStopAssessmentRecording = useCallback(() => {
+    if (!recordingSessionActiveRef.current) return;
+    playerRef.current?.stop();
+    finalizeRecordingSession(null);
+    const st = usePracticeStore.getState();
+    if (st.challengeMode) {
+      st.setChallengePhase('idle');
+    }
+  }, [finalizeRecordingSession]);
+
+  // 動作：錄音中取消本次錄音（不進入分析，退回 ready）
+  const handleCancelAssessmentRecording = useCallback(() => {
+    playerRef.current?.stop();
+    releaseAssessmentAudioResources();
+    setAssessmentState('ready');
+    setRecorderAlert(null);
+  }, [releaseAssessmentAudioResources]);
+
+  // 動作：分析彈窗取消分析（終止 Worker、忽略過期結果、釋放緩衝並退回 idle）
+  const handleCancelAnalysis = useCallback(() => {
+    releaseAssessmentAudioResources();
+    setAssessmentState('idle');
+  }, [releaseAssessmentAudioResources]);
+
+  // 動作：結果頁「重播我的錄音」（自動套用 -estimatedLatencySec 對齊）
+  const handleTogglePlayRecording = useCallback(async () => {
+    if (isPlayingRecording) {
+      stopRecordingPlayback();
+      return;
+    }
+
+    const audioSnapshot = recordedAudioRef.current;
+    if (!audioSnapshot || !activeTimeline || !assessmentResult) return;
+
+    // 若一般播放器正在播放，先停止以免疊音
+    playerRef.current?.stop();
+
+    if (!recordingPlaybackRef.current) {
+      recordingPlaybackRef.current = new RecordingPlaybackController();
+    }
+
+    try {
+      setIsPlayingRecording(true);
+      setPlaybackPlayheadSec(0);
+
+      await recordingPlaybackRef.current.play({
+        pcm: audioSnapshot.pcm,
+        sampleRate: audioSnapshot.sampleRate,
+        estimatedLatencySec: assessmentResult.estimatedLatencySec,
+        expectedNotes: activeTimeline.notes,
+        totalDurationSec: activeTimeline.totalDurationSec,
+        mode: recordingPlaybackMode,
+        onEnded: () => {
+          stopRecordingPlayback();
+        },
+      });
+
+      const tick = () => {
+        const controller = recordingPlaybackRef.current;
+        if (!controller || !controller.isPlaying()) {
+          playbackRafRef.current = null;
+          setPlaybackPlayheadSec(null);
+          return;
+        }
+        const sec = controller.getCurrentPlayheadSec();
+        setPlaybackPlayheadSec(sec);
+        playbackRafRef.current = window.requestAnimationFrame(tick);
+      };
+      playbackRafRef.current = window.requestAnimationFrame(tick);
+    } catch (err) {
+      stopRecordingPlayback();
+      const msg =
+        err instanceof Error ? err.message : '無法重播錄音，請檢查瀏覽器音訊設定。';
+      setRecorderAlert(msg);
+    }
+  }, [
+    isPlayingRecording,
+    activeTimeline,
+    assessmentResult,
+    recordingPlaybackMode,
+    stopRecordingPlayback,
+  ]);
+
+  // 調整延遲校正或回放模式時若正在重播錄音，自動停止以免套用舊延遲
+  const handlePlaybackModeChange = useCallback(
+    (mode: RecordingPlaybackMode) => {
+      if (isPlayingRecording) {
+        stopRecordingPlayback();
+      }
+      setRecordingPlaybackMode(mode);
+    },
+    [isPlayingRecording, stopRecordingPlayback]
+  );
+
+  const handleAutoCalibrateLatencyChange = useCallback(
+    (enabled: boolean) => {
+      if (isPlayingRecording) {
+        stopRecordingPlayback();
+      }
+      if (enabled) {
+        setManualLatencyMs(autoDetectedLatencyMs);
+      }
+      setAutoCalibrateLatency(enabled);
+    },
+    [isPlayingRecording, stopRecordingPlayback, autoDetectedLatencyMs]
+  );
+
+  const handleManualLatencyMsChange = useCallback(
+    (ms: number) => {
+      if (isPlayingRecording) {
+        stopRecordingPlayback();
+      }
+      setManualLatencyMs(ms);
+    },
+    [isPlayingRecording, stopRecordingPlayback]
+  );
+
+  // 結果頁動作：重試同一題（保留相同 seed 與樂譜，清空錄音與評分並回到 ready）
+  const handleTryAgainSameScore = useCallback(() => {
+    playerRef.current?.stop();
+    releaseAssessmentAudioResources();
+    setRecorderAlert(null);
+    setResultViewMode('score');
+    setAssessmentState('ready');
+  }, [releaseAssessmentAudioResources]);
+
+  // 動作：一般播放／停止切換（不破壞原一般模式與 Space 快捷鍵）
+  const handleTogglePlay = useCallback(async () => {
+    const st = usePracticeStore.getState();
+
+    // 若錄音中按下停止／Space，視同提前停止錄音並觸發分析
+    if (recordingSessionActiveRef.current) {
+      handleStopAssessmentRecording();
+      return;
+    }
+
+    // 若分析彈窗開啟中忽略 Space 播放
+    if (assessmentState === 'analyzing') return;
+
+    // 若正在重播使用者錄音，先停止錄音回放
+    if (isPlayingRecording) {
+      stopRecordingPlayback();
+    }
+
     if (st.challengeMode && st.challengePhase === 'studying') {
       st.setChallengePhase('playing');
       st.setStudyRemainingSec(0);
@@ -422,113 +881,43 @@ export function PracticeStudio() {
       return;
     }
     await playerRef.current?.play();
-  }, [finalizeRecordingSession]);
-
-  // 動作處理函式：開始／停止視唱同步錄音
-  const handleToggleRecord = useCallback(async () => {
-    const player = playerRef.current;
-    const st = usePracticeStore.getState();
-    if (!player || !st.currentScore) return;
-
-    // 錄音進行中再次點擊 → 手動停止並進入音高分析
-    if (recordingSessionActiveRef.current) {
-      player.stop();
-      finalizeRecordingSession(null);
-      if (st.challengeMode) {
-        st.setChallengePhase('idle');
-      }
-      return;
-    }
-
-    if (!recorderRef.current) {
-      recorderRef.current = new SightSingingRecorder();
-    }
-
-    setRecorderAlert(null);
-    setAnalysisError(null);
-    terminatePitchWorker();
-
-    // 先停止既有播放或獨立節拍器，並解鎖 Web Audio 以取得共用 AudioContext
-    player.stop();
-    try {
-      await player.ensureAudioUnlocked();
-      await recorderRef.current.prepareAndStart(player.getRawAudioContext());
-    } catch (error) {
-      const message =
-        error instanceof RecorderError
-          ? error.message
-          : '無法存取麥克風，請確認瀏覽器權限與裝置設定。';
-      setRecorderAlert(message);
-      setPianoRollStatus(null);
-      return;
-    }
-
-    // 鎖定本輪錄音的目標音符時間軸快照（SATB 若有聚焦聲部則追蹤該聲部）
-    const preferredVoiceId: VoiceId | null = st.currentScore.isSatb
-      ? st.satbMixer.focusedPart
-      : null;
-    const timeline = buildScoreTimeline(st.currentScore, st.bpm, {
-      targetVoiceId: preferredVoiceId,
-    });
-
-    recordingTimelineRef.current = timeline;
-    naturalEndAudioTimeRef.current = null;
-    recordingSessionActiveRef.current = true;
-    player.setRecordingMode(true);
-
-    setActiveTimeline(timeline);
-    setPitchFrames([]);
-    setRecordedDurationSec(undefined);
-    setAnalysisProgress(0);
-    setIsWaitingCountIn(st.countInEnabled);
-    setPianoRollStatus('recording');
-
-    if (st.challengeMode && st.challengePhase === 'studying') {
-      st.setChallengePhase('playing');
-      st.setStudyRemainingSec(0);
-    }
-
-    try {
-      await player.play();
-    } catch (error) {
-      cancelRecordingAndAnalysis();
-      const message =
-        error instanceof Error
-          ? `啟動錄音播放失敗：${error.message}`
-          : '啟動錄音播放失敗，請再試一次。';
-      setRecorderAlert(message);
-    }
   }, [
-    finalizeRecordingSession,
-    terminatePitchWorker,
-    cancelRecordingAndAnalysis,
+    assessmentState,
+    isPlayingRecording,
+    handleStopAssessmentRecording,
+    stopRecordingPlayback,
   ]);
 
+  // 動作：下一題（清空評分狀態與音訊緩衝並生成新樂譜；評分模式下停留在 ready 方便連續練習）
   const handleNextScore = useCallback(async () => {
-    cancelRecordingAndAnalysis();
+    const stayInAssessmentReady = assessmentState !== 'idle';
+    releaseAssessmentAudioResources();
     setRecorderAlert(null);
+    setResultViewMode('score');
+    setAssessmentState(stayInAssessmentReady ? 'ready' : 'idle');
     playerRef.current?.stop();
-    // 趁點擊「下一題」手勢維持音訊解鎖狀態，使挑戰模式倒數歸零可自動開播
     try {
       await playerRef.current?.ensureAudioUnlocked();
     } catch {
       // 忽略瀏覽器政策限制
     }
     generateNextScore();
-  }, [generateNextScore, cancelRecordingAndAnalysis]);
+  }, [assessmentState, generateNextScore, releaseAssessmentAudioResources]);
 
   const handleBackToWizard = useCallback(
     (step?: WizardStep) => {
-      cancelRecordingAndAnalysis();
+      releaseAssessmentAudioResources();
+      setAssessmentState('idle');
       setRecorderAlert(null);
       playerRef.current?.stop();
       backToWizard(step);
     },
-    [backToWizard, cancelRecordingAndAnalysis]
+    [backToWizard, releaseAssessmentAudioResources]
   );
 
   const handleBpmChange = useCallback(
     (nextBpm: number) => {
+      if (recordingSessionActiveRef.current) return;
       const clamped = clampBpm(nextBpm);
       setBpm(clamped);
       playerRef.current?.setBpm(clamped);
@@ -591,7 +980,7 @@ export function PracticeStudio() {
     [toggleSatbFocus]
   );
 
-  // 給起音按鈕（快捷鍵 T）：依選擇之起音模式播放主音／主和弦／開場首音
+  // 給起音按鈕（快捷鍵 T）
   const handlePlayTunerHint = useCallback(async () => {
     const st = usePracticeStore.getState();
     if (!st.currentScore || !playerRef.current) return;
@@ -653,13 +1042,12 @@ export function PracticeStudio() {
     []
   );
 
-  // 複製本題 Seed 至剪貼簿，並於右上角顯示包含複製訊息與數字的 Alert
+  // 複製本題 Seed 至剪貼簿
   const handleCopySeed = useCallback(async (seed: number) => {
     const seedText = String(seed);
     try {
       await navigator.clipboard.writeText(seedText);
     } catch {
-      // 若瀏覽器環境未開放 Clipboard API，改以暫存 textarea 嘗試複製
       try {
         const textarea = document.createElement('textarea');
         textarea.value = seedText;
@@ -670,7 +1058,7 @@ export function PracticeStudio() {
         document.execCommand('copy');
         document.body.removeChild(textarea);
       } catch {
-        // 忽略無法存取剪貼簿之環境，仍顯示 Seed Alert 方便檢視
+        // ignore
       }
     }
 
@@ -698,17 +1086,18 @@ export function PracticeStudio() {
     };
   }, []);
 
-  // 當使用者在挑戰模式下拉選單修改讀譜秒數時，若正處於倒數或閒置狀態可立即套用
+  // 挑戰模式修改讀譜秒數時同步套用
   useEffect(() => {
     if (challengeMode && challengePhase === 'studying') {
       setStudyRemainingSec(studyDurationSec);
     }
   }, [studyDurationSec]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // 4. 全域鍵盤快捷鍵：Space 播放/停止、T 給起音、N 下一題
+  // 4. 全域鍵盤快捷鍵：Space 播放/停止、T 給起音、N 下一題（分析彈窗開啟時暫停觸發）
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (assessmentState === 'analyzing') return;
 
       const target = e.target as HTMLElement | null;
       if (target) {
@@ -742,18 +1131,30 @@ export function PracticeStudio() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleTogglePlay, handleNextScore, handlePlayTunerHint]);
+  }, [
+    assessmentState,
+    handleTogglePlay,
+    handleNextScore,
+    handlePlayTunerHint,
+  ]);
 
   if (!currentScore) {
     return null;
   }
 
+  const isResultsReady =
+    assessmentState === 'results' &&
+    assessmentResult !== null &&
+    activeTimeline !== null;
+
   return (
     <div className="flex min-h-screen w-full flex-col bg-white">
-      {/* 全寬貼頂單層練習工具列（SATB 模式下自動附帶第二層混音列） */}
+      {/* 全寬貼頂單層練習工具列 */}
       <PracticeToolbar
         onTogglePlay={() => void handleTogglePlay()}
-        onToggleRecord={() => void handleToggleRecord()}
+        onToggleAssessmentMode={handleToggleAssessmentMode}
+        onStopAssessmentRecording={handleStopAssessmentRecording}
+        onCancelAssessmentRecording={handleCancelAssessmentRecording}
         onPlayTunerHint={() => void handlePlayTunerHint()}
         onNextScore={() => void handleNextScore()}
         onCopySeed={(seed) => void handleCopySeed(seed)}
@@ -769,13 +1170,13 @@ export function PracticeStudio() {
         onToggleSatbFocus={handleToggleSatbFocus}
         isTunerPlaying={isTunerPlaying}
         isStandaloneMetronomePlaying={isStandaloneMetronomePlaying}
-        isRecording={pianoRollStatus === 'recording'}
-        isAnalyzingPitch={pianoRollStatus === 'analyzing'}
+        assessmentState={assessmentState}
+        micLevelRms={micLevelRms}
       />
 
-      {/* 全寬無框五線譜主畫布（含右上角不遮擋工具列之 absolute 提示與 Alert） */}
+      {/* 全寬無框五線譜主畫布 */}
       <div className="relative flex w-full flex-1 flex-col">
-        {/* 右上角浮動 Alert／提示區（不擠動排版亦不遮擋頂部工具列） */}
+        {/* 右上角浮動 Alert／提示區 */}
         {(seedAlert || pitchToast || recorderAlert) && (
           <div className="pointer-events-none absolute top-1.5 right-3 z-40 flex max-w-[calc(100vw-24px)] flex-col items-end gap-1.5 sm:right-5">
             {recorderAlert && (
@@ -796,6 +1197,7 @@ export function PracticeStudio() {
                 </button>
               </div>
             )}
+
             {seedAlert && (
               <div
                 role="alert"
@@ -838,7 +1240,7 @@ export function PracticeStudio() {
           </div>
         )}
 
-        {/* 視奏挑戰倒數 / 預備拍視覺指示 / 播放進度列專屬預留區（緊湊固定高度，顯示與切換狀態時絕不擠動五線譜位置） */}
+        {/* 固定高度狀態橫幅預留區（顯示與切換狀態時絕不擠動五線譜位置） */}
         <div
           data-testid="status-banner-slot"
           className="mx-auto flex h-[48px] w-full max-w-5xl shrink-0 items-center px-3 py-0.5 sm:px-6"
@@ -852,57 +1254,171 @@ export function PracticeStudio() {
           </div>
         </div>
 
-        {/* 開闊純白五線譜主畫布（緊貼固定預留區，減少多餘空白並維持零跳動視線基準） */}
+        {/* 主內容區 */}
         <div className="w-full flex-1 px-2 pt-0 pb-6 sm:px-6 sm:pb-10">
-          <ScoreRenderer
-            score={currentScore}
-            cursor={cursor}
-            playbackStatus={playbackStatus}
-            cursorMode={cursorMode}
-            zoom={scoreZoom}
-            noteAnnotation={noteAnnotation}
-            showMeasureNumbers={showMeasureNumbers}
-            disappearingMeasures={disappearingMeasures}
-            showHarmonyHints={showHarmonyHints}
-            satbMixer={satbMixer}
-            onNoteClick={(ev, vId) => void handleNoteClick(ev, vId)}
-            previewedEventId={previewedEventId}
-          />
+          {/* 1. 評分準備面板（ready 狀態：首次耳機提示、收音防呆開關與「開始錄音評分」按鈕） */}
+          {assessmentState === 'ready' && (
+            <section
+              data-testid="assessment-ready-panel"
+              aria-label="視唱評分準備區"
+              className="mx-auto mb-3 w-full max-w-5xl rounded-2xl border border-indigo-200/90 bg-indigo-50/45 px-4 py-3 shadow-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <button
+                    type="button"
+                    data-testid="start-assessment-recording-button"
+                    onClick={() => void handleStartAssessmentRecording()}
+                    className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition-all hover:bg-rose-700 active:scale-[0.98]"
+                  >
+                    <Mic className="h-4 w-4" />
+                    <span>開始錄音評分</span>
+                  </button>
 
-          {/* 視唱音高 Piano Roll 檢視面板（於開始錄音、分析進度與分析完成時呈現） */}
-          {pianoRollStatus !== null && activeTimeline && (
-            <PitchPianoRoll
-              expectedNotes={activeTimeline.notes}
-              pitchFrames={pitchFrames}
-              totalDurationSec={activeTimeline.totalDurationSec}
-              recordedDurationSec={recordedDurationSec}
-              measureStartSecs={activeTimeline.measureStartSecs}
-              status={pianoRollStatus}
-              progressPercent={analysisProgress}
-              isWaitingCountIn={isWaitingCountIn}
-              errorMessage={analysisError}
-              sampleRate={recordedSampleRate}
-              assessmentResult={assessmentResult}
+                  {/* 錄音時關閉節拍器聲音（僅保留視覺閃爍與游標） */}
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 select-none hover:bg-slate-50">
+                    <input
+                      type="checkbox"
+                      data-testid="mute-metronome-during-record-toggle"
+                      checked={muteMetronomeDuringRecord}
+                      onChange={(e) =>
+                        setMuteMetronomeDuringRecord(e.target.checked)
+                      }
+                      className="h-3.5 w-3.5 rounded accent-indigo-600"
+                    />
+                    <VolumeX className="h-3.5 w-3.5 text-slate-500" />
+                    <span>錄音時關閉節拍器聲音（僅保留視覺閃爍與游標）</span>
+                  </label>
+
+                  {/* 錄音時關閉示範音高，防止外放干擾音高分析 */}
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 select-none hover:bg-slate-50">
+                    <input
+                      type="checkbox"
+                      data-testid="mute-guide-pitch-during-record-toggle"
+                      checked={muteGuidePitchDuringRecord}
+                      onChange={(e) =>
+                        setMuteGuidePitchDuringRecord(e.target.checked)
+                      }
+                      className="h-3.5 w-3.5 rounded accent-indigo-600"
+                    />
+                    <span>錄音時靜音示範音高</span>
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleToggleAssessmentMode}
+                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 transition-colors hover:bg-white hover:text-slate-800"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  <span>退出評分模式</span>
+                </button>
+              </div>
+
+              {/* 首次啟用輕量耳機提示 */}
+              {showHeadphoneTip && (
+                <div
+                  data-testid="headphone-tip-banner"
+                  className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-amber-200/80 bg-amber-50/90 px-3 py-1.5 text-xs text-amber-900"
+                >
+                  <div className="flex items-center gap-2">
+                    <Headphones className="h-4 w-4 shrink-0 text-amber-600" />
+                    <span>
+                      <strong>小提示：</strong>
+                      建議配戴耳機進行錄音評分，以避免節拍器或伴奏漏音進入麥克風影響音準判定；未戴耳機時可勾選上方「錄音時關閉節拍器聲音」。
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="知道了，不再顯示耳機提示"
+                    onClick={handleDismissHeadphoneTip}
+                    className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-bold text-amber-800 transition-colors hover:bg-amber-200/60"
+                  >
+                    知道了
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* 2. 評分總覽面板（results 狀態顯示於譜面上方） */}
+          {isResultsReady && (
+            <AssessmentSummaryPanel
+              result={assessmentResult}
+              totalNotes={activeTimeline.notes.length}
+              autoDetectedLatencyMs={autoDetectedLatencyMs}
               strictness={assessmentStrictness}
               onStrictnessChange={setAssessmentStrictness}
-              autoCalibrateLatency={autoCalibrateLatency}
-              onAutoCalibrateLatencyChange={setAutoCalibrateLatency}
               octaveTolerance={octaveTolerance}
               onOctaveToleranceChange={setOctaveTolerance}
-              onClose={
-                pianoRollStatus === 'recording'
-                  ? undefined
-                  : () => {
-                      terminatePitchWorker();
-                      setPianoRollStatus(null);
-                    }
+              autoCalibrateLatency={autoCalibrateLatency}
+              onAutoCalibrateLatencyChange={handleAutoCalibrateLatencyChange}
+              manualLatencyMs={manualLatencyMs}
+              onManualLatencyMsChange={handleManualLatencyMsChange}
+              viewMode={resultViewMode}
+              onViewModeChange={setResultViewMode}
+              hasRecordedAudio={hasRecordedAudio}
+              isPlayingRecording={isPlayingRecording}
+              playbackMode={recordingPlaybackMode}
+              onPlaybackModeChange={handlePlaybackModeChange}
+              onTogglePlayRecording={() => void handleTogglePlayRecording()}
+              onTryAgain={handleTryAgainSameScore}
+              onNextScore={() => void handleNextScore()}
+              onExitAssessment={handleToggleAssessmentMode}
+            />
+          )}
+
+          {/* 3. 主譜面／雙視圖區：結果頁切至 Piano Roll 時呈現「單行五線譜＋逐小節對齊 Piano Roll」，否則呈現標準多行五線譜 */}
+          {isResultsReady && resultViewMode === 'piano_roll' ? (
+            <AssessmentPianoRollView
+              score={currentScore}
+              timeline={activeTimeline}
+              pitchFrames={pitchFrames}
+              recordedDurationSec={recordedDurationSec}
+              sampleRate={recordedSampleRate}
+              assessmentResult={assessmentResult}
+              noteAnnotation={noteAnnotation}
+              showMeasureNumbers={showMeasureNumbers}
+              showHarmonyHints={showHarmonyHints}
+              satbMixer={satbMixer}
+              onNoteClick={(ev, vId) => void handleNoteClick(ev, vId)}
+              previewedEventId={previewedEventId}
+              playheadSec={playbackPlayheadSec}
+            />
+          ) : (
+            <ScoreRenderer
+              score={currentScore}
+              cursor={cursor}
+              playbackStatus={playbackStatus}
+              cursorMode={cursorMode}
+              zoom={scoreZoom}
+              noteAnnotation={noteAnnotation}
+              showMeasureNumbers={showMeasureNumbers}
+              disappearingMeasures={disappearingMeasures}
+              showHarmonyHints={showHarmonyHints}
+              satbMixer={satbMixer}
+              onNoteClick={(ev, vId) => void handleNoteClick(ev, vId)}
+              previewedEventId={previewedEventId}
+              assessmentResult={isResultsReady ? assessmentResult : null}
+              layoutMode="multiline"
+              externalPlayheadSec={isResultsReady ? playbackPlayheadSec : null}
+              externalMeasureDurationSec={
+                isResultsReady ? activeTimeline.measureDurationSec : null
               }
             />
           )}
         </div>
       </div>
 
-      {/* 極簡底部鍵盤快捷鍵速查列（手機端精簡為點擊試聽提示） */}
+      {/* 三階段離線分析進度彈窗（analyzing 狀態） */}
+      <AssessmentProgressModal
+        isOpen={assessmentState === 'analyzing'}
+        stage={analysisStage}
+        analyzePercent={analysisProgress}
+        onCancel={handleCancelAnalysis}
+      />
+
+      {/* 極簡底部鍵盤快捷鍵速查列 */}
       <footer className="w-full border-t border-slate-100 bg-slate-50/50 px-3 py-2 text-[11px] text-slate-400 sm:px-6">
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -929,7 +1445,10 @@ export function PracticeStudio() {
               下一題
             </span>
             <span className="text-emerald-600/90">
-              <span className="hidden md:inline">· </span>點擊五線譜音符可試聽音高
+              <span className="hidden md:inline">· </span>
+              {isResultsReady
+                ? '滑鼠移至或點擊已評分音符可查看音準與節奏診斷'
+                : '點擊五線譜音符可試聽音高'}
             </span>
           </div>
           <span className="hidden text-[11px] text-slate-400 sm:inline">

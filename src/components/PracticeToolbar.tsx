@@ -29,6 +29,7 @@ import {
   Play,
   Repeat,
   SlidersHorizontal,
+  Sparkles,
   Square,
   Type,
   Volume2,
@@ -65,9 +66,19 @@ import {
   TuningForkIcon,
 } from './TunerIcons';
 
+export type AssessmentFlowState =
+  | 'idle'
+  | 'ready'
+  | 'count_in'
+  | 'recording'
+  | 'analyzing'
+  | 'results';
+
 export interface PracticeToolbarProps {
   onTogglePlay: () => void;
-  onToggleRecord: () => void;
+  onToggleAssessmentMode: () => void;
+  onStopAssessmentRecording: () => void;
+  onCancelAssessmentRecording: () => void;
   onPlayTunerHint: () => void;
   onNextScore: () => void;
   onCopySeed: (seed: number) => void;
@@ -83,13 +94,16 @@ export interface PracticeToolbarProps {
   onToggleSatbFocus: (part: VocalPartId) => void;
   isTunerPlaying?: boolean;
   isStandaloneMetronomePlaying?: boolean;
-  isRecording?: boolean;
-  isAnalyzingPitch?: boolean;
+  assessmentState?: AssessmentFlowState;
+  /** 錄音期間即時麥克風 RMS 音量（0 ~ 1，供頂部 VU Meter 顯示） */
+  micLevelRms?: number;
 }
 
 export function PracticeToolbar({
   onTogglePlay,
-  onToggleRecord,
+  onToggleAssessmentMode,
+  onStopAssessmentRecording,
+  onCancelAssessmentRecording,
   onPlayTunerHint,
   onNextScore,
   onCopySeed,
@@ -105,8 +119,8 @@ export function PracticeToolbar({
   onToggleSatbFocus,
   isTunerPlaying = false,
   isStandaloneMetronomePlaying = false,
-  isRecording = false,
-  isAnalyzingPitch = false,
+  assessmentState = 'idle',
+  micLevelRms = 0,
 }: PracticeToolbarProps) {
   const {
     currentScore,
@@ -251,6 +265,15 @@ export function PracticeToolbar({
 
   const isPlayingOrCountIn =
     playbackStatus === 'playing' || playbackStatus === 'count-in';
+  const isRecordingSession =
+    assessmentState === 'count_in' || assessmentState === 'recording';
+  const isAnalyzingPitch = assessmentState === 'analyzing';
+  const isAssessmentModeActive = assessmentState !== 'idle';
+  // 將人聲 RMS（約 0.005 ~ 0.25）透過非線性曲線壓縮至 0 ~ 100% 視覺音量格
+  const vuMeterPercent = Math.min(
+    100,
+    Math.round(Math.pow(Math.min(1, micLevelRms * 5.2), 0.65) * 100)
+  );
   const currentTimeSigSpec = TIME_SIGNATURES[currentScore.config.timeSignature];
   const supportsSubdivision = supportsMetronomeSubdivision(
     currentScore.config.timeSignature
@@ -720,47 +743,116 @@ export function PracticeToolbar({
             )}
           </button>
 
-          {/* 視唱同步錄音／停止按鈕 */}
-          <button
-            type="button"
-            onClick={onToggleRecord}
-            disabled={isAnalyzingPitch}
-            aria-pressed={isRecording}
-            aria-label={
-              isAnalyzingPitch
-                ? '正在分析音高'
-                : isRecording
-                  ? '停止視唱錄音'
-                  : '開始視唱錄音'
-            }
-            title={
-              isAnalyzingPitch
-                ? 'Web Worker 正在分析錄音音高…'
-                : isRecording
-                  ? '停止錄音並分析音高（Piano Roll）'
-                  : '開始同步視唱錄音（自動銜接預備拍並於結束後繪製 Piano Roll）'
-            }
-            data-testid="transport-record-button"
-            className={`inline-flex h-8 items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-all active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-60 ${
-              isRecording
-                ? 'border-rose-600 bg-rose-600 text-white shadow-xs hover:bg-rose-700'
-                : 'border-rose-200 bg-rose-50/80 text-rose-700 hover:border-rose-300 hover:bg-rose-100'
-            }`}
-          >
-            {isAnalyzingPitch ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : isRecording ? (
-              <>
-                <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
-                <Square className="h-3 w-3 fill-current" />
-              </>
-            ) : (
-              <Mic className="h-4 w-4" />
-            )}
-            <span className="hidden md:inline">
-              {isAnalyzingPitch ? '分析中' : isRecording ? '停止錄音' : '錄音'}
-            </span>
-          </button>
+          {/* 視唱評分模式開關／錄音即時狀態與 RMS VU Meter */}
+          {isRecordingSession ? (
+            <div
+              data-testid="toolbar-recording-monitor"
+              className="inline-flex h-8 items-center gap-2 rounded-lg border border-rose-300 bg-rose-50 px-2.5 text-xs shadow-2xs"
+            >
+              {/* 紅點錄音狀態 */}
+              <span className="inline-flex items-center gap-1.5 font-bold text-rose-700">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-rose-600" />
+                <span className="hidden sm:inline">
+                  {assessmentState === 'count_in' ? '預備拍' : '錄音中'}
+                </span>
+              </span>
+
+              {/* 即時麥克風 RMS 音量條（VU Meter） */}
+              <div
+                data-testid="toolbar-rms-vu-meter"
+                aria-label={`即時麥克風音量 ${vuMeterPercent}%`}
+                title={`麥克風收音音量（RMS ${micLevelRms.toFixed(3)}）`}
+                className="flex items-center gap-0.5"
+              >
+                {Array.from({ length: 8 }).map((_, idx) => {
+                  const threshold = (idx + 1) * 12.5;
+                  const lit = vuMeterPercent >= threshold - 6;
+                  const barColor =
+                    idx >= 6
+                      ? 'bg-rose-500'
+                      : idx >= 4
+                        ? 'bg-amber-500'
+                        : 'bg-emerald-500';
+                  return (
+                    <span
+                      key={idx}
+                      className={`h-3.5 w-1 rounded-xs transition-colors duration-75 ${
+                        lit ? barColor : 'bg-rose-200/70'
+                      }`}
+                    />
+                  );
+                })}
+              </div>
+
+              {/* 提前停止並評分（正式錄音中可用） */}
+              {assessmentState === 'recording' && (
+                <button
+                  type="button"
+                  data-testid="toolbar-stop-recording-button"
+                  onClick={onStopAssessmentRecording}
+                  title="提前停止錄音並開始分析評分"
+                  className="inline-flex h-6 items-center gap-1 rounded-md bg-rose-600 px-2 text-[11px] font-bold text-white transition-colors hover:bg-rose-700"
+                >
+                  <Square className="h-2.5 w-2.5 fill-current" />
+                  <span>停止評分</span>
+                </button>
+              )}
+
+              {/* 取消本次錄音 */}
+              <button
+                type="button"
+                data-testid="toolbar-cancel-recording-button"
+                onClick={onCancelAssessmentRecording}
+                title="取消本次錄音並返回準備狀態"
+                className="inline-flex h-6 items-center gap-0.5 rounded-md border border-rose-200 bg-white px-1.5 text-[11px] font-semibold text-rose-700 transition-colors hover:bg-rose-100"
+              >
+                <X className="h-3 w-3" />
+                <span className="hidden md:inline">取消</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onToggleAssessmentMode}
+              disabled={isAnalyzingPitch}
+              aria-pressed={isAssessmentModeActive}
+              aria-label={
+                isAnalyzingPitch
+                  ? '正在分析音高'
+                  : isAssessmentModeActive
+                    ? '退出視唱評分模式'
+                    : '開啟視唱評分模式'
+              }
+              title={
+                isAnalyzingPitch
+                  ? '正在分析視唱表現…'
+                  : isAssessmentModeActive
+                    ? '目前處於自動視唱評分模式（點擊可退出）'
+                    : '開啟自動視唱評分模式（Auto-Assessment）'
+              }
+              data-testid="assessment-mode-toggle"
+              className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-all active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-60 ${
+                isAssessmentModeActive
+                  ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs hover:bg-indigo-700'
+                  : 'border-rose-200 bg-rose-50/80 text-rose-700 hover:border-rose-300 hover:bg-rose-100'
+              }`}
+            >
+              {isAnalyzingPitch ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : isAssessmentModeActive ? (
+                <Sparkles className="h-3.5 w-3.5" />
+              ) : (
+                <Mic className="h-4 w-4" />
+              )}
+              <span className="hidden md:inline">
+                {isAnalyzingPitch
+                  ? '分析中'
+                  : isAssessmentModeActive
+                    ? '評分模式'
+                    : '視唱評分'}
+              </span>
+            </button>
+          )}
 
           {/* 「播放選項」純圖示下拉清單（音高聲音、節拍器聲音、預備拍、循環播放） */}
           <div ref={playbackMenuRef} className="sm:relative">
@@ -1047,15 +1139,27 @@ export function PracticeToolbar({
               )}
             </span>
 
-            {/* 內嵌上下三角形微調鈕之速度數值輸入框 */}
-            <div className="inline-flex h-8 items-stretch overflow-hidden rounded-lg border border-slate-300 bg-white transition-shadow focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20">
+            {/* 內嵌上下三角形微調鈕之速度數值輸入框（錄音進行中鎖定速度以確保快照時間軸一致） */}
+            <div
+              className={`inline-flex h-8 items-stretch overflow-hidden rounded-lg border bg-white transition-shadow focus-within:border-indigo-500 focus-within:ring-2 focus-within:ring-indigo-500/20 ${
+                isRecordingSession
+                  ? 'border-slate-200 bg-slate-50 opacity-65'
+                  : 'border-slate-300'
+              }`}
+            >
               <input
                 type="text"
                 inputMode="numeric"
+                disabled={isRecordingSession}
                 aria-label="BPM 速度輸入"
-                title={`輸入或微調速度（${MIN_BPM}～${MAX_BPM}）`}
+                title={
+                  isRecordingSession
+                    ? '錄音進行中已鎖定速度'
+                    : `輸入或微調速度（${MIN_BPM}～${MAX_BPM}）`
+                }
                 value={displayedBpmInput}
                 onFocus={(e) => {
+                  if (isRecordingSession) return;
                   setDraftBpm(String(bpm));
                   setOpenMenu(null);
                   setIsBpmSliderOpen(true);
@@ -1064,7 +1168,7 @@ export function PracticeToolbar({
                 onChange={handleBpmInputChange}
                 onBlur={commitBpmDraft}
                 onKeyDown={handleBpmInputKeyDown}
-                className="w-11 bg-transparent px-1.5 text-center font-mono text-xs font-bold text-slate-900 focus:outline-none"
+                className="w-11 bg-transparent px-1.5 text-center font-mono text-xs font-bold text-slate-900 focus:outline-none disabled:cursor-not-allowed"
               />
               <div className="flex w-5 flex-col border-l border-slate-200 bg-slate-50/80">
                 <button
@@ -1073,7 +1177,7 @@ export function PracticeToolbar({
                   aria-label="提高 1 BPM"
                   title="提高 1 BPM"
                   data-testid="bpm-step-up"
-                  disabled={bpm >= MAX_BPM}
+                  disabled={isRecordingSession || bpm >= MAX_BPM}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => handleStepBpm(1)}
                   className="flex flex-1 items-center justify-center border-b border-slate-200/80 text-slate-500 transition-colors hover:bg-slate-200/80 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-35"
@@ -1092,7 +1196,7 @@ export function PracticeToolbar({
                   aria-label="降低 1 BPM"
                   title="降低 1 BPM"
                   data-testid="bpm-step-down"
-                  disabled={bpm <= MIN_BPM}
+                  disabled={isRecordingSession || bpm <= MIN_BPM}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => handleStepBpm(-1)}
                   className="flex flex-1 items-center justify-center text-slate-500 transition-colors hover:bg-slate-200/80 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-35"
@@ -1109,7 +1213,7 @@ export function PracticeToolbar({
             </div>
 
             {/* Focus 節拍欄位時浮動顯示的 absolute Slider（不影響原版面高度） */}
-            {isBpmSliderOpen && (
+            {isBpmSliderOpen && !isRecordingSession && (
               <div
                 data-testid="bpm-slider-popover"
                 className="absolute inset-x-3 top-full z-50 mt-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-lg ring-1 ring-slate-900/5 sm:inset-x-auto sm:left-1/2 sm:w-56 sm:-translate-x-1/2"
