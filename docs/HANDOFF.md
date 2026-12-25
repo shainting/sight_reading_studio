@@ -1,12 +1,12 @@
 # SightRead Studio（演算法即時視奏與視唱練習系統）開發交接文件
 
-> 本文件依據專案硬碟上實際存在的程式碼與近期開發紀錄整理（最新 Commit：`6ad6793`），協助下一位接手的開發者或 AI 快速掌握系統現況、架構邊界、防雷機制、已知技術債與驗證指令。
+> 本文件依據專案硬碟上實際存在的程式碼與近期開發紀錄整理（最新 Commit：`d7db902`），協助下一位接手的開發者或 AI 快速掌握系統現況、架構邊界、防雷機制、已知技術債與驗證指令。
 
 ---
 
 ## 1. 目前進度與已完成功能
 
-核心演算法引擎、VexFlow 4 五線譜渲染、Tone.js 音訊與節拍同步、五步驟設定精靈、RWD 練習工作台，以及**視唱同步錄音管線、Web Worker 離線音高萃取引擎與 Piano Roll 視覺化檢視元件**皆已實作完成，並通過 `npx tsc --noEmit`、**42 項 Vitest 單元／窮舉測試（8 測試檔，含 50,400 份樂譜壓力測試）** 與 `npm run build` 正式環境建置。
+核心演算法引擎、VexFlow 4 五線譜渲染、Tone.js 音訊與節拍同步、五步驟設定精靈、RWD 練習工作台、**Sprint 1 視唱同步錄音管線＋Web Worker 離線音高萃取＋Piano Roll**，以及 **Sprint 2 全域延遲校正＋五維度視唱評分引擎＋Piano Roll 評分視覺整合**皆已實作完成，並通過 `npx tsc --noEmit`、**50 項 Vitest 單元／窮舉測試（9 測試檔，含 50,400 份樂譜壓力測試）** 與新增／修改檔 0 ESLint errors 驗證。
 
 ### 1.1 樂理與演算法出題引擎
 - **5 種樂器／人聲編制**：鋼琴大譜表（`piano`）、小提琴（`violin`）、大提琴（`cello`）、人聲單聲部視唱（`vocal_solo`，支援 S / A / T / B 音域，**男高音支援低音譜記號 `bass` 與高音譜記號 `treble_8vb` 切換**）、人聲四部視唱（`vocal_satb` 合唱縮譜，內建無聲部交叉檢查）。
@@ -41,7 +41,7 @@
   - **2 小節預備拍**：兩大拍拍號（`2/4, 2/2, 6/8`）與不規則八分拍號（`5/8, 7/8`）自動給予 2 小節預備拍。
 - **顯示設定**：游標模式（`定格` / `平順` / `音符` / `關`）、音符底下標註（`首調` / `固定調`[`唱名`・`音名`] / `簡譜` / `節拍` / `關`）、五線譜無捲軸縮放（`50%～200%`）、**顯示小節數**（預設開啟，第 2 小節起顯示）、消失小節、和聲級數；點擊五線譜非休止音符可即時試聽音高。
 
-### 1.4 視唱錄音管線、Web Worker 音高萃取與 Piano Roll 檢視（新增完成，尚未實作評分與五線譜著色）
+### 1.4 視唱同步錄音管線與 Web Worker 離線音高萃取（Sprint 1 完成）
 - **同步錄音管線（`src/engine/recorder.ts`）**：
   - 呼叫 `getUserMedia` 強制關閉 `echoCancellation`、`autoGainControl`、`noiseSuppression`，以 Blob URL `AudioWorkletNode`（含 `ScriptProcessorNode` 備援）收集單聲道 `Float32Array` PCM 與精確時間戳。
   - 先完成麥克風啟動待命緩衝再啟動 `Tone.Transport` 預備拍；於預備拍結束進入第 1 小節第 1 拍瞬間透過 `onScoreStartAudioTime` 記錄基準時間戳，於曲目自然結束或手動停止時精準裁切出對齊 `t = 0.000s` 的 PCM 與實際錄音時長，並釋放所有 `MediaStreamTrack` 與音訊節點。
@@ -50,9 +50,18 @@
   - 採用 `pitchy`（McLeod Pitch Method, MPM）以 `20ms` hop size（`2048` samples @ 44.1/48kHz）掃描，整合 RMS 門檻（`0.015`）、Clarity 門檻（`0.82`）、人聲頻率範圍（`65Hz ~ 1400Hz`）與 5 幀中位數濾波（含孤立單點毛刺清除），輸出 `PitchFrame[]`。
 - **樂譜時間軸轉換器（`src/engine/scoreTimeline.ts`）**：
   - 共用 `getTransportQuarterBpm` 將 `GeneratedScore` 與當前 BPM 轉為 `ExpectedNote[]`（含 `noteId`, `midi`, `startSec`, `endSec`）及小節線秒數，支援單聲部、鋼琴右手主旋律與 SATB 聚焦聲部。
-- **Piano Roll 檢視元件（`src/components/PitchPianoRoll.tsx`）**：
-  - 高 DPI `<canvas>` 繪製：Y 軸依目標音域上下各擴展 3 個半音並標註音名、黑鍵淡底與 C 音基準線；X 軸顯示秒數刻度與小節線；底層為 `ExpectedNote[]` 矩形方塊、上層疊加唱出音高黑色連續曲線。
-  - 內建分析進度條、滑鼠懸停即時讀數（時間、目標音、唱出音高、音分偏差 cents、clarity / rms）以及非破壞性「延遲量測（`-300 ~ +300 ms`）」視覺偏移滑桿，可直接肉眼檢驗錄音同步度與硬體延遲。
+
+### 1.5 全域延遲校正、五維度視唱評分引擎與 Piano Roll 評分視覺驗證（Sprint 2 完成，尚未實作 Sprint 3 之 VexFlow 著色與結算彈窗）
+- **型別與寬鬆度預設（`src/engine/assessmentTypes.ts`）**：
+  - 提供 `lenient`（≤45¢ / 45~70¢ / >70¢、`max(180ms, 1/6 拍)` 上限 320ms）、`moderate`（≤35¢ / 35~60¢ / >60¢、`max(120ms, 1/8 拍)` 上限 240ms）、`strict`（≤25¢ / 25~50¢ / >50¢、`max(80ms, 1/12 拍)` 上限 160ms）三組預設，所有門檻與參數皆可覆寫；預設 `minVoicedRatio = 0.25`、`minVoicedSegmentSec = 0.06`、`octaveTolerance = true`。
+  - 匯出 `PitchPoint = PitchFrame` 別名無縫相容 Sprint 1，以及保留細項數據與最終判定的 `NoteAssessment`、`AssessmentCounts`、`AssessmentResult`。
+- **全域延遲校正（`src/engine/latencyAlignment.ts`）**：
+  - 純函式 `estimateGlobalLatency(expectedNotes, pitchPoints, options)` 於 `[-0.10s, +0.35s]` 區間進行 20ms 粗搜 ＋ ±25ms 內 5ms 細搜，綜合音符內音高吻合度（高斯核＋換音錯位懲罰）、有聲覆蓋率（含休止區溢出懲罰）與起音邊界對齊度；整首低有聲覆蓋率時自動回傳 `0`，並支援 `autoCalibrateLatency` 與 `manualLatencySec`。
+  - 提供共用工具 `filterShortVoicedGlitches`（忽略 `< 60ms` 孤立有聲段）與 `computeSignedPitchErrorCents`（八度等效並保留正負號）。
+- **核心五維度評分引擎（`src/engine/assessmentEngine.ts`）**：
+  - 純函式 `assessPerformance(expectedNotes, pitchPoints, options)`（零 DOM／React／Web Audio 依賴）：抗毛刺過濾 → 全域延遲對齊 → 穩定段取樣（捨棄前 15% 與後 10% 取 MIDI 中位數，自然容忍抖音與滑音）→ 獨立起音與連唱（legato）轉折偵測（不跨過前一音中點）→ 嚴格依序判定 `missing` → `wrong` → `intonation_error` → `early_or_late` → `correct`，輸出 `scorePercent`（0~100）與五項計數。
+- **Piano Roll 輕量評分整合（`src/components/PitchPianoRoll.tsx` ＋ `src/components/PracticeStudio.tsx`）**：
+  - 接收可選 `assessmentResult?: AssessmentResult`：目標方塊依 `verdict` 上色（綠＝正確、橘＝音準／拍子偏差、紅＝唱錯、灰虛線框＝漏唱）；黑色唱出音高曲線與 Hover 游標自動套用 `-estimatedLatencySec` 校正位移（仍可疊加手動延遲量測滑桿）；`ready` 狀態提供臨時除錯列（`Lenient / Moderate / Strict`、`自動校正延遲`、`八度等效` 開關與五維度文字統計），於 `PracticeStudio` 以 `useMemo` 即時重算、不重跑 Worker。
 
 ---
 
@@ -64,7 +73,8 @@
 
 | 層級 | 檔案路徑 | 核心職責與邊界 |
 | :--- | :--- | :--- |
-| **型別契約** | `src/engine/types.ts` | 純 TypeScript 型別與時值常數，**禁止引入任何 UI / VexFlow / Tone.js 依賴**。 |
+| **型別契約** | `src/engine/types.ts` | 樂譜與播放純 TypeScript 型別與時值常數，**禁止引入任何 UI / VexFlow / Tone.js 依賴**。 |
+| | `src/engine/assessmentTypes.ts` | 視唱評分型別契約、三組嚴格度預設檔 `STRICTNESS_PRESETS`、`computeOnsetToleranceSec`、`resolveAssessmentConfig`（純 TypeScript，無 DOM／React 依賴）。 |
 | **樂理引擎** | `src/engine/prng.ts` | Mulberry32 PRNG、`normalizeSeed`。 |
 | | `src/engine/musicTheory.ts` | 15 調號（30 大小調）音階與重升導音推導、14 拍號規格（`tempoBeatUnits` / `isCompound` / `isIrregularEighth`）、`getMainBeatUnitsInMeasure`、`getMetronomePattern`、`getCountInMeasures`、`supportsMetronomeSubdivision`、`getMelodyClef`、8 級 `DIFFICULTY_SPECS`、給起音計畫 `buildTunerHintPlan`、音符標註 `getEventAnnotationLabel`。 |
 | | `src/engine/rhythmPatterns.ts` | Level 1～8 × 14 種拍號合法節奏積木庫（支援 5/4、5/8、7/8 依 `beatGrouping` 動態拼裝）。 |
@@ -74,18 +84,20 @@
 | **音訊與錄音引擎** | `src/engine/audioPlayer.ts` | `ScoreAudioPlayer` 單例（`getScoreAudioPlayer()`）：Web Audio 解鎖、主 `Tone.Transport` 排程與 `getTransportQuarterBpm`、`getContinuousGlobalUnit`、`Tone.Draw` 游標回呼、錄音模式旗標 `setRecordingMode`、第 1 拍與結尾音訊時間戳回呼（`onScoreStartAudioTime` / `onScoreEndAudioTime`）、獨立 `Tone.Clock` 節拍器、`previewSynth` 試聽／給起音與 SATB 混音。 |
 | | `src/engine/recorder.ts` | `SightSingingRecorder`、`sliceCapturedPcmChunks`、`classifyMicrophoneError`、`RAW_VOCAL_AUDIO_CONSTRAINTS`：原生 `AudioContext` 麥克風擷取、雙時鐘偏移量測、基準時間戳裁切與資源釋放。 |
 | | `src/engine/pitchDetection.ts` | 純函式離線音高偵測核心（無 DOM 依賴）：`analyzePitchFrames`、`applyMedianPitchFilter`、`hzToMidi`、`midiToNoteName`、`selectPitchWindowSize`。 |
+| **視唱評分引擎** | `src/engine/latencyAlignment.ts` | 純函式延遲校正與抗毛刺工具：`estimateGlobalLatency`、`filterShortVoicedGlitches`、`computeSignedPitchErrorCents`、`estimateHopSec`。 |
+| | `src/engine/assessmentEngine.ts` | 純函式五維度評分核心：`assessPerformance`（抗毛刺、全域延遲對齊、穩定段中位數、起音偵測、優先序判定與計分彙總）。 |
 | **背景執行緒** | `src/workers/pitchWorker.ts` | Web Worker 封裝：接收 `{ type: 'analyze', jobId, pcm, sampleRate, options }`，呼叫 `analyzePitchFrames` 並回報 `progress` / `result` / `error`。 |
 | **狀態管理** | `src/store/usePracticeStore.ts` | Zustand 全域 Store：精靈步驟、多選拍號／調號抽題池與 Seed 解析、BPM 持久化（`DEFAULT_BPM = 60`、`40..300`）、播放與顯示設定（含 `subdivideMetronomeBeat` 預設 `false`、`showMeasureNumbers` 預設 `true`、`tenorClef` 預設 `'bass'`）。 |
-| **渲染與 UI** | `src/components/ScoreRenderer.tsx` | **唯一負責 VexFlow 主譜面渲染的元件**（約 1,455 行）：消費 `GeneratedScore`，處理無捲軸自動重排縮放、5/7 拍 `(2+3)` 標示、第 2 小節起小節號、男高音 `treble_8vb`（`octave_shift: -1`）、標註防碰撞、多模式游標（含 60fps rAF）、消失小節與事件委派試聽。（**目前尚未實作評分音符著色**） |
-| | `src/components/PitchPianoRoll.tsx` | HTML `<canvas>` 音高對齊檢視器（約 650 行）：繪製目標音符方塊、唱出音高黑線、小節線、進度條、Hover 讀數與延遲量測偏移滑桿。 |
+| **渲染與 UI** | `src/components/ScoreRenderer.tsx` | **唯一負責 VexFlow 主譜面渲染的元件**（1,597 行）：消費 `GeneratedScore`，處理無捲軸自動重排縮放、5/7 拍 `(2+3)` 標示、第 2 小節起小節號、男高音 `treble_8vb`（`octave_shift: -1`）、標註防碰撞、多模式游標（含 60fps rAF）、消失小節與事件委派試聽。（**尚未接入評分音符著色，留待 Sprint 3**） |
+| | `src/components/PitchPianoRoll.tsx` | HTML `<canvas>` 音高與評分對齊檢視器（952 行）：繪製依 `verdict` 上色的目標音符方塊、套用 `-estimatedLatencySec` 校正位移的唱出音高黑線、小節線、進度條、臨時除錯切換列（嚴格度／自動校正／八度等效與文字統計）、Hover 判定讀數與延遲量測滑桿。 |
 | | `src/components/LevelPreviewPanel.tsx` | 設定精靈步驟 2 右側 VexFlow 4 音域（支援 `treble_8vb`）、節奏、休止符與最大跳進預覽。 |
 | | `src/components/ConfigWizard.tsx` | 五步驟設定精靈、男高音譜記號切換、等級按鈕 RWD 與 Multi-Select 介面。 |
-| | `src/components/PracticeStudio.tsx` | 練習主容器：橋接 `ScoreAudioPlayer`、`SightSingingRecorder`、`pitchWorker` 與 Store、固定高度 `status-banner-slot`、右上角 Alert / Toast、挑戰倒數與鍵盤快捷鍵（`Space / T / N`）。 |
-| | `src/components/PracticeToolbar.tsx` | 三斷點 RWD 貼頂工具列（含 `< xl` 漢堡選單）、單一播放／停止鈕、視唱錄音鈕、BPM 浮動滑桿、互斥下拉清單（`info / playback / display / tuner`）與 SATB 混音列。 |
+| | `src/components/PracticeStudio.tsx` | 練習主容器（942 行）：橋接 `ScoreAudioPlayer`、`SightSingingRecorder`、`pitchWorker`、`assessPerformance`（`useMemo` 即時重算）與 Store、固定高度 `status-banner-slot`、右上角 Alert / Toast、挑戰倒數與鍵盤快捷鍵（`Space / T / N`）。 |
+| | `src/components/PracticeToolbar.tsx` | 三斷點 RWD 貼頂工具列（1,518 行，含 `< xl` 漢堡選單）、單一播放／停止鈕、視唱錄音鈕、BPM 浮動滑桿、互斥下拉清單（`info / playback / display / tuner`）與 SATB 混音列。 |
 | | `src/components/ChallengeBanner.tsx` | 挑戰倒數、1～2 小節預備拍視覺拍點燈（含小節分隔線與多拍徽章）與演奏小節進度列。 |
 | | `src/components/TunerIcons.tsx` | 客製向量圖示：`TuningForkIcon`、`MetronomeIcon`、`HalfNoteIcon`、`TunerModeIcon`。 |
 | **App 入口** | `src/app/page.tsx`、`layout.tsx`、`globals.css` | 視圖切換（`wizard` / `studio`）、Client 端 `hydrateSavedBpm()`、SVG 高亮與淡出樣式。 |
-| **測試套件** | `src/engine/__tests__/{musicTheory,generator,smoothTrack,audioPlayer,scoreTimeline,pitchDetection,recorder}.test.ts`、`src/store/__tests__/usePracticeStore.test.ts` | 8 檔共 42 項測試（含 50,400 份樂譜窮舉壓力測試）。 |
+| **測試套件** | `src/engine/__tests__/{musicTheory,generator,smoothTrack,audioPlayer,scoreTimeline,pitchDetection,recorder,assessmentEngine}.test.ts`、`src/store/__tests__/usePracticeStore.test.ts` | 9 檔共 50 項測試（含 50,400 份樂譜窮舉壓力測試與 `generateSyntheticPitchTrack` 評分合成測試）。 |
 
 ### 2.2 核心 TypeScript 型別一覽
 - **`src/engine/types.ts`**：`UNITS_PER_QUARTER = 12`、`DURATION_UNITS`、`InstrumentId`、`VocalPartId`、`DifficultyLevel`、`TimeSignatureId`（14 種）、`KeySignatureId`（15 基底）、`ModeId`、`MeasureCount`、`ClefType`（`'treble' | 'bass' | 'treble_8vb'`）、`TenorClefChoice`（`'bass' | 'treble'`）、`AccidentalType`（`'#' | 'b' | '##' | null`）、`HarmonyDegree`、`VoiceId`、`DurationCode`、`Pitch`、`ScoreEvent`、`MeasureVoice`、`ScoreMeasure`、`ScoreConfig`、`GeneratedScore`（含 `beatGrouping`）、`DifficultySpec`、`CursorMode`、`TunerHintType`、`NoteAnnotationMode`、`SatbMixerState`。
@@ -94,6 +106,7 @@
 - **`src/engine/scoreTimeline.ts`**：`ExpectedNote`、`ScoreTimeline`、`BuildScoreTimelineOptions`。
 - **`src/engine/recorder.ts`**：`CapturedPcmChunk`、`RecordedAudioResult`、`RecorderErrorCode`、`RecorderError`。
 - **`src/engine/pitchDetection.ts` / `src/workers/pitchWorker.ts`**：`PitchFrame`、`PitchAnalysisOptions`、`PitchWorkerRequest`、`PitchWorkerResponse`。
+- **`src/engine/assessmentTypes.ts` / `latencyAlignment.ts`**：`PitchPoint`（`= PitchFrame`）、`AssessmentStrictness`、`AssessmentVerdict`、`TimingStatus`、`PitchStatus`、`StrictnessPresetSpec`、`LatencyAlignmentOptions`、`AssessmentOptions`、`ResolvedAssessmentConfig`、`NoteAssessment`、`AssessmentCounts`、`AssessmentResult`、`VoicedSegment`、`CleanedPitchTrack`。
 - **`src/components/PitchPianoRoll.tsx`**：`PitchRollStatus`、`PitchPianoRollProps`。
 
 ---
@@ -115,7 +128,7 @@
 - **三重防線**：
   1. `resetTransportAndDraw()` 透過 `transportActiveOrPending` 判斷，**僅在運作中或已排定啟動時，以當下 `Tone.now()` 立即 `transport.stop(now)`**；絕不對已停止 Transport 重複 `stop()`、不傳未來時間、不手動覆寫 `transport.ticks = 0`。
   2. 先重置並取得嚴格遞增的 `startTime = nextSafeAudioTime(0.06)`，再傳入 `buildSchedule(mySession, startTime)`。
-  3. 全部排程（含新增的 `onScoreStartAudioTime` / `onScoreEndAudioTime`）統一經 `scheduleGuarded` 包裝：**`sessionId` 世代鎖 ＋ `time >= startTime - 0.005` 下限鎖（攔截殘留 tick 且不消耗鎖）＋ `fired` 單次觸發鎖**。不可改回裸 `transport.scheduleOnce`。
+  3. 全部排程（含 `onScoreStartAudioTime` / `onScoreEndAudioTime`）統一經 `scheduleGuarded` 包裝：**`sessionId` 世代鎖 ＋ `time >= startTime - 0.005` 下限鎖（攔截殘留 tick 且不消耗鎖）＋ `fired` 單次觸發鎖**。不可改回裸 `transport.scheduleOnce`。
 
 ### 3.3 速度換算基準與大拍拍點分離 ＋ 不等長節拍器設計（`musicTheory.ts`、`audioPlayer.ts`、`scoreTimeline.ts`、`ScoreRenderer.tsx`）
 - **核心分離**：`5/8`（30 units）與 `7/8`（42 units）無法被 12 整除，因此將 `TimeSignatureSpec.tempoBeatUnits`（速度基準：`5/8, 7/8` 為 `12` 即 `♩=`）與大拍拍點位置 `getMainBeatUnitsInMeasure()`（依 `beatGrouping` 產出 `[0, 18, 30]` 等不等長起點）徹底解耦。`scoreTimeline.ts` 亦共用 `getTransportQuarterBpm` 確保全 14 拍號時間軸 100% 同步。
@@ -137,7 +150,13 @@
 - **Flexbox `order` 防雷**：`< sm` 時左／中／右段透過 `order-1..4` 與 `contents sm:flex` 拆成兩列，**左段與中段必須保留 `sm:order-none`**，否則 `sm+` 寬度下會錯位導致平板漢堡選單右溢。
 - **固定高度橫幅預留區**：`PracticeStudio.tsx` 的 `data-testid="status-banner-slot"`（`h-[48px]`）不可改回 `empty:hidden`，否則啟動預備拍或演奏進度時會將五線譜向下擠動。
 
-### 3.7 BPM 持久化、Next.js 16 與 PowerShell 規範
+### 3.7 評分引擎延遲符號約定、連唱起音與純函式契約（`latencyAlignment.ts`、`assessmentEngine.ts`、`PitchPianoRoll.tsx`）— ⚠️ 不可隨意重構
+1. **全域延遲符號約定**：`estimatedLatencySec > 0` 代表**錄音時間戳晚於樂譜理論時間**（例如硬體慢 `+180ms` → `+0.18`）；對齊座標一律為 `alignedTime = rawTime - estimatedLatencySec`。`PitchPianoRoll` 繪製黑線與 Hover 同步套用 `effectiveOffsetSec = -(assessmentResult?.estimatedLatencySec ?? 0) + previewOffsetMs / 1000`，**切勿正負號反寫**。
+2. **抗毛刺浮點邊界**：`filterShortVoicedGlitches` 計算 `durationSec = (endTime - startTime) + hopSec` 並以 `durationSec + 1e-6 < minVoicedSegmentSec` 判斷，避免浮點誤差將恰好 60ms（3 幀 × 20ms）的短音誤濾，同時確保 40ms 節拍器漏音脈衝（2 幀）被徹底清除。
+3. **獨立起音 vs. 連唱（Legato）分流**：`detectNoteOnsetSec` 搜尋左界永不跨過前一顆音符中點；若穩定有聲段自前音無縫延續，改以「音高轉折偏向本音（且連續 2 幀成立）」作為起音，防止連唱旋律整首誤判搶拍（`early`）。
+4. **純函式即時重算契約**：`assessmentTypes.ts`、`latencyAlignment.ts`、`assessmentEngine.ts` 嚴禁引入 DOM / React / Web Audio / Zustand；`PracticeStudio.tsx` 以 `useMemo` 直接對既有 `pitchFrames` 重算，切換嚴格度／八度等效／自動校正時不得重新觸發 `pitchWorker`。
+
+### 3.8 BPM 持久化、Next.js 16 與 PowerShell 規範
 - **Hydration 安全**：Store 初始 `bpm` 固定為 `60`，待 Client 掛載於 `page.tsx` 呼叫 `hydrateSavedBpm()` 讀取 `localStorage`（key: `sightread-studio:last-bpm`）；切換等級不覆寫使用者 BPM。
 - **Next.js 16.5.3（見 `AGENTS.md`）**：已啟用 `cacheComponents` 與 `partialPrefetching`（Turbopack 支援 `new Worker(new URL('../workers/pitchWorker.ts', import.meta.url), { type: 'module' })`），使用 Next.js API 前先查 `node_modules/next/dist/docs/`，**勿刪除 `AGENTS.md` 自動區塊**。
 - **Windows PowerShell 5.1**：不可用 `&&` 或 `||`，須改用 `;` 並檢查 `$LASTEXITCODE`。
@@ -146,19 +165,19 @@
 
 ## 4. 已知問題與技術債
 
-1. **下一步尚未實作的評分與譜面回饋模組（本輪刻意保留邊界）**：
-   - **視唱自動評分演算法與分數結算彈窗**：目前已完成 `ExpectedNote[]` 時間軸與離線 `PitchFrame[]` 萃取及 Piano Roll 檢驗，尚未實作音準／節奏對齊評分引擎（含自動硬體延遲估計／DTW 或全域偏移最佳化、寬容度判定）與最終分數報告彈窗。
-   - **五線譜逐音符著色**：`ScoreRenderer.tsx` 尚未接入單音評分結果（如綠／黃／紅音符著色）；實作時可透過既有 `ScoreEvent.id`（即 `ExpectedNote.noteId`）對應 SVG 節點。
-2. **硬體音訊延遲尚未自動校準持久化**：
-   - 目前於 `PitchPianoRoll.tsx` 提供非破壞性「延遲量測（`-300 ~ +300 ms`）」滑桿供肉眼確認各裝置延遲；後續評分階段需決定採「自動偏移搜尋（如 ±200ms 內尋優）」或「使用者一次校準並寫入 `localStorage`」。
+1. **Sprint 3 待實作之使用者面回饋介面（本輪刻意保留邊界）**：
+   - **VexFlow 五線譜逐音符著色**：`ScoreRenderer.tsx` 尚未接入 `AssessmentResult.noteResults`（綠／橘／紅／灰著色與點擊檢視單音評分詳情）；實作時可直接以 `ScoreEvent.id === NoteAssessment.noteId` 對應 SVG 節點。
+   - **分析進度彈窗與最終結算報告介面**：目前僅於 `PitchPianoRoll.tsx` 內嵌進度條與**臨時除錯控制列**（`Lenient / Moderate / Strict`、`自動校正延遲`、`八度等效` 及文字統計列）；Sprint 3 需設計正式的分析進度 Modal、最終分數結算報告卡片，並決定 Piano Roll 的展開／收合位置與嚴格度設定是否持久存於 `usePracticeStore`。
+2. **裝置硬體延遲尚未持久化校準**：
+   - 目前每次評分皆透過 `estimateGlobalLatency` 自動尋優（`[-0.10s, +0.35s]`，精準度 ±5ms），但尚未提供「記住本裝置硬體延遲基準」寫入 `localStorage` 的功能。
 3. **錄音途中變速與外放回音防呆**：
    - 錄音啟動當下 `recordingTimelineRef` 會鎖定該次錄音快照的 `bpm`，但工具列 BPM 滑桿在錄音中尚未鎖定（若中途手動拉動 BPM 會使播放速度偏離快照時間軸）。
    - 若使用者未戴耳機且開啟「音高聲音」，麥克風可能收入喇叭合成音影響 `pitchy` 判定；未來可於錄音前提示建議配戴耳機或提供「錄音時自動靜音示範音高」選項。
 4. **ESLint 既有警告與 React Compiler 規則衝突**：
-   - 本輪新增與修改檔案（含 `PitchPianoRoll.tsx`）皆為 **0 ESLint errors**；但既有 `src/components/ScoreRenderer.tsx` 仍有 8 個 React Compiler lint error（源自受保護的 60fps 平順游標 `smoothXRef` 與 `Effect A`），以及 3 處未用變數 warning（`PracticeStudio.tsx` 的 `metronomeEnabled`、`countInEnabled` 與 `ScoreRenderer.tsx` 的 `UNITS_PER_QUARTER`）。
+   - Sprint 1 與 Sprint 2 所有新增與修改檔案（含 `assessmentTypes.ts`、`latencyAlignment.ts`、`assessmentEngine.ts`、`PitchPianoRoll.tsx`）皆為 **0 ESLint errors**；但既有 `src/components/ScoreRenderer.tsx` 仍有 8 個 React Compiler lint error（源自受保護的 60fps 平順游標 `smoothXRef` 與 `Effect A`），以及 3 處未用變數 warning（`PracticeStudio.tsx` 的 `metronomeEnabled`、`countInEnabled` 與 `ScoreRenderer.tsx` 的 `UNITS_PER_QUARTER`）。
 5. **挑戰模式讀譜秒數 UI 與單檔體積**：
    - 挑戰模式讀譜倒數目前採用 Store 預設 `15` 秒（`studyDurationSec` 邏輯保留但精靈步驟 5 已移除輸入欄位）。
-   - `ScoreRenderer.tsx`（1,455 行）與 `PracticeToolbar.tsx`（1,449 行）體積偏大，後續新增五線譜著色時建議將 VexFlow 繪製與游標／著色邏輯拆分為獨立 hooks。
+   - `ScoreRenderer.tsx`（1,597 行）與 `PracticeToolbar.tsx`（1,518 行）體積偏大，Sprint 3 新增五線譜音符著色時建議將 VexFlow 繪製與游標／著色邏輯拆分為獨立 hooks。
    - 全部樂器目前使用輕量 `Tone.PolySynth` 合成音色，尚未整合真實樂器取樣器。
 
 ---
@@ -174,16 +193,19 @@ npm run dev
 # 2. TypeScript 嚴格型別檢查（不產出檔案）
 npx tsc --noEmit
 
-# 3. 執行全部 Vitest 單元與窮舉壓力測試（8 檔案、42 項測試，含 50,400 份樂譜窮舉）
+# 3. 執行全部 Vitest 單元與窮舉壓力測試（9 檔案、50 項測試，含 50,400 份樂譜窮舉）
 npm test
 
-# 4. 開發中持續監聽測試
+# 4. 僅執行視唱評分引擎單元測試（8 項）
+npx vitest run src/engine/__tests__/assessmentEngine.test.ts
+
+# 5. 開發中持續監聽測試
 npm run test:watch
 
-# 5. 一次性執行型別檢查 ＋ 全部測試（PowerShell 5.1 安全寫法）
+# 6. 一次性執行型別檢查 ＋ 全部測試（PowerShell 5.1 安全寫法）
 npx tsc --noEmit; if ($LASTEXITCODE -eq 0) { npm test }
 
-# 6. ESLint 與正式環境建置驗證（需網路下載 Google Fonts）
+# 7. ESLint 與正式環境建置驗證（build 需網路下載 Google Fonts）
 npm run lint
 npm run build
 ```
