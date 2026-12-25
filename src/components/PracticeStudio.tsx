@@ -8,11 +8,13 @@
  * 3. 監聽全域鍵盤快捷鍵（Space 播放／停止、T 給起音、N 下一題）
  */
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, CheckCircle2, Keyboard, Music2, X } from 'lucide-react';
 import type { ScoreEvent, VocalPartId, VoiceId } from '@/engine/types';
 import { formatAccidentalGlyph, VOCAL_PARTS } from '@/engine/musicTheory';
 import { getScoreAudioPlayer } from '@/engine/audioPlayer';
+import { assessPerformance } from '@/engine/assessmentEngine';
+import type { AssessmentStrictness } from '@/engine/assessmentTypes';
 import type { PitchFrame } from '@/engine/pitchDetection';
 import {
   RecorderError,
@@ -110,6 +112,32 @@ export function PracticeStudio() {
   const [recordedSampleRate, setRecordedSampleRate] = useState<number | null>(
     null
   );
+
+  // 視唱評分除錯檢驗控制（純函式即時重算，不重新執行音高分析 Worker）
+  const [assessmentStrictness, setAssessmentStrictness] =
+    useState<AssessmentStrictness>('moderate');
+  const [autoCalibrateLatency, setAutoCalibrateLatency] =
+    useState<boolean>(true);
+  const [octaveTolerance, setOctaveTolerance] = useState<boolean>(true);
+
+  const assessmentResult = useMemo(() => {
+    if (pianoRollStatus !== 'ready' || !activeTimeline) {
+      return null;
+    }
+    return assessPerformance(activeTimeline.notes, pitchFrames, {
+      bpm: activeTimeline.bpm,
+      strictness: assessmentStrictness,
+      autoCalibrateLatency,
+      octaveTolerance,
+    });
+  }, [
+    pianoRollStatus,
+    activeTimeline,
+    pitchFrames,
+    assessmentStrictness,
+    autoCalibrateLatency,
+    octaveTolerance,
+  ]);
 
   // 安全終止背景音高分析 Worker
   const terminatePitchWorker = useCallback(() => {
@@ -854,6 +882,13 @@ export function PracticeStudio() {
               isWaitingCountIn={isWaitingCountIn}
               errorMessage={analysisError}
               sampleRate={recordedSampleRate}
+              assessmentResult={assessmentResult}
+              strictness={assessmentStrictness}
+              onStrictnessChange={setAssessmentStrictness}
+              autoCalibrateLatency={autoCalibrateLatency}
+              onAutoCalibrateLatencyChange={setAutoCalibrateLatency}
+              octaveTolerance={octaveTolerance}
+              onOctaveToleranceChange={setOctaveTolerance}
               onClose={
                 pianoRollStatus === 'recording'
                   ? undefined

@@ -11,6 +11,12 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, AlertCircle, Loader2, Mic, RotateCcw, X } from 'lucide-react';
+import type {
+  AssessmentResult,
+  AssessmentStrictness,
+  AssessmentVerdict,
+  NoteAssessment,
+} from '@/engine/assessmentTypes';
 import { midiToNoteName, type PitchFrame } from '@/engine/pitchDetection';
 import type { ExpectedNote } from '@/engine/scoreTimeline';
 
@@ -27,8 +33,70 @@ export interface PitchPianoRollProps {
   isWaitingCountIn?: boolean;
   errorMessage?: string | null;
   sampleRate?: number | null;
+  /** 可選之視唱評分結果；傳入後自動依 verdict 上色目標方塊並套用 -estimatedLatencySec 位移 */
+  assessmentResult?: AssessmentResult | null;
+  /** 臨時除錯控制：嚴格度切換 */
+  strictness?: AssessmentStrictness;
+  onStrictnessChange?: (strictness: AssessmentStrictness) => void;
+  /** 臨時除錯控制：自動延遲校正開關 */
+  autoCalibrateLatency?: boolean;
+  onAutoCalibrateLatencyChange?: (enabled: boolean) => void;
+  /** 臨時除錯控制：八度等效開關 */
+  octaveTolerance?: boolean;
+  onOctaveToleranceChange?: (enabled: boolean) => void;
   onClose?: () => void;
 }
+
+const VERDICT_BOX_STYLES: Readonly<
+  Record<
+    AssessmentVerdict,
+    { fill: string; stroke: string; text: string; dashed?: boolean }
+  >
+> = {
+  correct: {
+    fill: 'rgba(16, 185, 129, 0.24)',
+    stroke: 'rgba(5, 150, 105, 0.92)',
+    text: '#065f46',
+  },
+  intonation_error: {
+    fill: 'rgba(245, 158, 11, 0.26)',
+    stroke: 'rgba(217, 119, 6, 0.92)',
+    text: '#92400e',
+  },
+  early_or_late: {
+    fill: 'rgba(245, 158, 11, 0.26)',
+    stroke: 'rgba(217, 119, 6, 0.92)',
+    text: '#92400e',
+  },
+  wrong: {
+    fill: 'rgba(244, 63, 94, 0.24)',
+    stroke: 'rgba(225, 29, 72, 0.92)',
+    text: '#9f1239',
+  },
+  missing: {
+    fill: 'rgba(148, 163, 184, 0.12)',
+    stroke: 'rgba(100, 116, 139, 0.85)',
+    text: '#475569',
+    dashed: true,
+  },
+};
+
+const VERDICT_LABELS: Readonly<Record<AssessmentVerdict, string>> = {
+  correct: '正確',
+  intonation_error: '音準偏差',
+  early_or_late: '拍子偏差',
+  wrong: '唱錯音',
+  missing: '漏唱',
+};
+
+const STRICTNESS_BUTTONS: ReadonlyArray<{
+  id: AssessmentStrictness;
+  label: string;
+}> = [
+  { id: 'lenient', label: 'Lenient' },
+  { id: 'moderate', label: 'Moderate' },
+  { id: 'strict', label: 'Strict' },
+];
 
 const BLACK_KEY_PITCH_CLASSES = new Set([1, 3, 6, 8, 10]);
 
@@ -109,13 +177,20 @@ export function PitchPianoRoll({
   isWaitingCountIn = false,
   errorMessage = null,
   sampleRate = null,
+  assessmentResult = null,
+  strictness = 'moderate',
+  onStrictnessChange,
+  autoCalibrateLatency = true,
+  onAutoCalibrateLatencyChange,
+  octaveTolerance = true,
+  onOctaveToleranceChange,
   onClose,
 }: PitchPianoRollProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [canvasWidth, setCanvasWidth] = useState<number>(800);
-  /** 僅供視覺檢驗硬體延遲用的水平時間偏移預覽（毫秒，預設 0 不更動原始資料） */
+  /** 僅供視覺檢驗硬體延遲用的額外手動水平偏移預覽（毫秒，疊加於自動校正之上） */
   const [previewOffsetMs, setPreviewOffsetMs] = useState<number>(0);
   const [hoverInfo, setHoverInfo] = useState<{
     xPx: number;
@@ -125,6 +200,19 @@ export function PitchPianoRoll({
     clarity: number;
     rms: number;
   } | null>(null);
+
+  const noteAssessmentMap = useMemo(() => {
+    const map = new Map<string, NoteAssessment>();
+    if (!assessmentResult) return map;
+    for (const nr of assessmentResult.noteResults) {
+      map.set(nr.noteId, nr);
+    }
+    return map;
+  }, [assessmentResult]);
+
+  /** 繪製實際音高曲線時自動套用 -estimatedLatencySec 校正位移（並支援手動滑桿微調） */
+  const effectiveOffsetSec =
+    -(assessmentResult?.estimatedLatencySec ?? 0) + previewOffsetMs / 1000;
 
   const { minMidi, maxMidi } = useMemo(
     () => computePianoRollMidiBounds(expectedNotes),
@@ -326,7 +414,7 @@ export function PitchPianoRoll({
       ctx.fillText(label, x, plotBottom + 8);
     }
 
-    // 5. 底層：ExpectedNote[] 目標音符矩形方塊
+    // 5. 底層：ExpectedNote[] 目標音符矩形方塊（若有評分結果則依 verdict 上色）
     const boxHeight = Math.max(8, rowHeight * 0.74);
     for (const note of expectedNotes) {
       const x1 = timeToX(note.startSec);
@@ -335,19 +423,34 @@ export function PitchPianoRoll({
       const centerY = midiToY(note.midi);
       const y = centerY - boxHeight / 2;
 
-      ctx.fillStyle = 'rgba(79, 70, 229, 0.2)';
-      ctx.strokeStyle = 'rgba(67, 56, 202, 0.85)';
-      ctx.lineWidth = 1.25;
+      const assessment = noteAssessmentMap.get(note.noteId);
+      const boxStyle = assessment
+        ? VERDICT_BOX_STYLES[assessment.verdict]
+        : {
+            fill: 'rgba(79, 70, 229, 0.2)',
+            stroke: 'rgba(67, 56, 202, 0.85)',
+            text: '#312e81',
+            dashed: false,
+          };
+
+      ctx.save();
+      ctx.fillStyle = boxStyle.fill;
+      ctx.strokeStyle = boxStyle.stroke;
+      ctx.lineWidth = assessment ? 1.4 : 1.25;
+      if (boxStyle.dashed) {
+        ctx.setLineDash([4, 3]);
+      }
 
       ctx.beginPath();
       const radius = Math.min(3.5, w / 2, boxHeight / 2);
       ctx.roundRect(x1 + 0.5, y, w, boxHeight, radius);
       ctx.fill();
       ctx.stroke();
+      ctx.restore();
 
       // 方塊足夠寬時標註目標音名
       if (w >= 26) {
-        ctx.fillStyle = '#312e81';
+        ctx.fillStyle = boxStyle.text;
         ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
         ctx.textAlign = 'left';
         ctx.textBaseline = 'middle';
@@ -355,9 +458,9 @@ export function PitchPianoRoll({
       }
     }
 
-    // 6. 上層：使用者唱出的連續音高曲線（黑線）
+    // 6. 上層：使用者唱出的連續音高曲線（黑線，自動套用 -estimatedLatencySec 校正位移）
     if (pitchFrames.length > 0) {
-      const offsetSec = previewOffsetMs / 1000;
+      const offsetSec = effectiveOffsetSec;
       const maxConnectGapSec = 0.085; // 超過約 4 幀間隔即斷線，不誤連休止或換氣
       const maxConnectJumpSemitones = 9;
 
@@ -464,7 +567,8 @@ export function PitchPianoRoll({
     measureStartSecs,
     expectedNotes,
     pitchFrames,
-    previewOffsetMs,
+    effectiveOffsetSec,
+    noteAssessmentMap,
     hoverInfo,
   ]);
 
@@ -488,11 +592,11 @@ export function PitchPianoRoll({
     const nearest = findNearestFrame(
       pitchFrames,
       timeSec,
-      previewOffsetMs / 1000
+      effectiveOffsetSec
     );
     const isNearEnough =
       nearest !== null &&
-      Math.abs(nearest.timeSec + previewOffsetMs / 1000 - timeSec) <= 0.06;
+      Math.abs(nearest.timeSec + effectiveOffsetSec - timeSec) <= 0.06;
 
     setHoverInfo({
       xPx,
@@ -503,6 +607,11 @@ export function PitchPianoRoll({
       rms: isNearEnough ? nearest.rms : 0,
     });
   };
+
+  const hoveredNoteAssessment =
+    hoverInfo?.expectedNote
+      ? noteAssessmentMap.get(hoverInfo.expectedNote.noteId) ?? null
+      : null;
 
   const centsDiff =
     hoverInfo && hoverInfo.expectedNote && hoverInfo.sungMidi !== null
@@ -589,11 +698,32 @@ export function PitchPianoRoll({
 
         <div className="flex flex-wrap items-center gap-3">
           {/* 圖例 */}
-          <div className="hidden items-center gap-3 text-[11px] font-medium text-slate-500 md:flex">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-2.5 w-4 rounded-xs border border-indigo-600/80 bg-indigo-500/20" />
-              目標音符
-            </span>
+          <div className="hidden items-center gap-2.5 text-[11px] font-medium text-slate-500 md:flex">
+            {assessmentResult ? (
+              <>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-3.5 rounded-xs border border-emerald-600 bg-emerald-500/25" />
+                  正確
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-3.5 rounded-xs border border-amber-600 bg-amber-500/25" />
+                  偏差／拍子
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-3.5 rounded-xs border border-rose-600 bg-rose-500/25" />
+                  唱錯
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  <span className="h-2.5 w-3.5 rounded-xs border border-dashed border-slate-500 bg-slate-200/40" />
+                  漏唱
+                </span>
+              </>
+            ) : (
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-4 rounded-xs border border-indigo-600/80 bg-indigo-500/20" />
+                目標音符
+              </span>
+            )}
             <span className="inline-flex items-center gap-1.5">
               <span className="h-0.5 w-4 rounded-full bg-slate-900" />
               唱出音高
@@ -645,6 +775,105 @@ export function PitchPianoRoll({
           )}
         </div>
       </div>
+
+      {/* 臨時除錯控制列與五維度評分文字統計（驗證純函式即時重算無延遲） */}
+      {status === 'ready' && assessmentResult && (
+        <div
+          data-testid="piano-roll-assessment-bar"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/70 px-4 py-2 text-xs"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            {onStrictnessChange && (
+              <div
+                role="group"
+                aria-label="評分嚴格度切換"
+                className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5"
+              >
+                {STRICTNESS_BUTTONS.map((btn) => {
+                  const active = strictness === btn.id;
+                  return (
+                    <button
+                      key={btn.id}
+                      type="button"
+                      data-testid={`strictness-btn-${btn.id}`}
+                      onClick={() => onStrictnessChange(btn.id)}
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors ${
+                        active
+                          ? 'bg-indigo-600 text-white shadow-2xs'
+                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      }`}
+                    >
+                      {btn.label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {onAutoCalibrateLatencyChange && (
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 select-none">
+                <input
+                  type="checkbox"
+                  data-testid="auto-calibrate-latency-toggle"
+                  checked={autoCalibrateLatency}
+                  onChange={(e) =>
+                    onAutoCalibrateLatencyChange(e.target.checked)
+                  }
+                  className="h-3.5 w-3.5 rounded accent-indigo-600"
+                />
+                <span>自動校正延遲</span>
+                <span className="font-mono font-bold text-indigo-700">
+                  {Math.round(assessmentResult.estimatedLatencySec * 1000) >= 0
+                    ? `+${Math.round(assessmentResult.estimatedLatencySec * 1000)}`
+                    : Math.round(assessmentResult.estimatedLatencySec * 1000)}
+                  ms
+                </span>
+              </label>
+            )}
+
+            {onOctaveToleranceChange && (
+              <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 select-none">
+                <input
+                  type="checkbox"
+                  data-testid="octave-tolerance-toggle"
+                  checked={octaveTolerance}
+                  onChange={(e) => onOctaveToleranceChange(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded accent-indigo-600"
+                />
+                <span>八度等效</span>
+              </label>
+            )}
+          </div>
+
+          <div
+            data-testid="piano-roll-assessment-summary"
+            className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-slate-600"
+          >
+            <span className="rounded-md bg-slate-900 px-2 py-0.5 font-bold text-white">
+              總分 {assessmentResult.scorePercent.toFixed(1).replace(/\.0$/, '')}%
+            </span>
+            <span className="font-semibold text-emerald-700">
+              正確 {assessmentResult.correct}
+            </span>
+            <span className="text-slate-300">·</span>
+            <span className="font-semibold text-amber-700">
+              音準偏 {assessmentResult.intonationError}
+            </span>
+            <span className="text-slate-300">·</span>
+            <span className="font-semibold text-amber-700">
+              拍子偏 {assessmentResult.earlyOrLate}
+            </span>
+            <span className="text-slate-300">·</span>
+            <span className="font-semibold text-rose-700">
+              唱錯 {assessmentResult.wrong}
+            </span>
+            <span className="text-slate-300">·</span>
+            <span className="font-semibold text-slate-500">
+              漏唱 {assessmentResult.missing}
+            </span>
+          </div>
+        </div>
+      )}
 
       {/* 分析進度條（Web Worker 0% ~ 100%） */}
       {status === 'analyzing' && (
@@ -713,6 +942,14 @@ export function PitchPianoRoll({
                 }
               >
                 偏差：{centsDiff > 0 ? `+${centsDiff}` : centsDiff} cents
+              </span>
+            )}
+            {hoveredNoteAssessment && (
+              <span className="font-semibold text-slate-700">
+                判定：{VERDICT_LABELS[hoveredNoteAssessment.verdict]}
+                {hoveredNoteAssessment.onsetDeltaSec !== null
+                  ? `（起音 ${Math.round(hoveredNoteAssessment.onsetDeltaSec * 1000) >= 0 ? '+' : ''}${Math.round(hoveredNoteAssessment.onsetDeltaSec * 1000)}ms）`
+                  : ''}
               </span>
             )}
             <span className="hidden text-slate-400 sm:inline">
