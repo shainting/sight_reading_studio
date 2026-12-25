@@ -201,4 +201,113 @@ describe('recorder 同步錄音模組', () => {
     );
     expect(notFound.code).toBe('NO_MICROPHONE');
   });
+
+  it('當傳入非原生 AudioContext（如 Tone.js 15 standardized-audio-context 封裝）時，自動建立獨立原生 AudioContext 並精準對齊時鐘偏移', async () => {
+    const stopTrack = vi.fn();
+    const mockStream = {
+      getTracks: () => [{ stop: stopTrack }],
+    } as unknown as MediaStream;
+
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { mediaDevices: { getUserMedia: vi.fn(async () => mockStream) } },
+      configurable: true,
+      writable: true,
+    });
+
+    // 模擬瀏覽器原生 window.AudioContext
+    let capturedOnAudioProcess:
+      | ((ev: AudioProcessingEvent) => void)
+      | null = null;
+    const ownedClose = vi.fn();
+    let ownedCurrentTime = 0.0;
+    let toneCurrentTime = 10.0;
+
+    class MockNativeAudioContext {
+      public state = 'running';
+      public sampleRate = 1000;
+      public destination = {};
+      public get currentTime() {
+        return ownedCurrentTime;
+      }
+      public async resume() {}
+      public close = ownedClose;
+      public createMediaStreamSource() {
+        return { connect: vi.fn(), disconnect: vi.fn() };
+      }
+      public createGain() {
+        return { gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() };
+      }
+      public createScriptProcessor() {
+        return {
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          set onaudioprocess(fn: ((ev: AudioProcessingEvent) => void) | null) {
+            capturedOnAudioProcess = fn;
+          },
+          get onaudioprocess() {
+            return capturedOnAudioProcess;
+          },
+        };
+      }
+    }
+
+    const originalWindow = (globalThis as { window?: unknown }).window;
+    Object.defineProperty(globalThis, 'window', {
+      value: { AudioContext: MockNativeAudioContext },
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      // 模擬 Tone.js 15 的 standardized-audio-context 封裝（非 instanceof window.AudioContext 且沒有 createScriptProcessor）
+      const wrappedToneContext = {
+        state: 'running',
+        sampleRate: 48000,
+        get currentTime() {
+          return toneCurrentTime;
+        },
+        createMediaStreamSource: vi.fn(() => {
+          throw new Error('不應直接對非原生 wrapper 呼叫 createMediaStreamSource');
+        }),
+      } as unknown as AudioContext;
+
+      const recorder = new SightSingingRecorder();
+      await recorder.prepareAndStart(wrappedToneContext);
+
+      // 預備拍過了 2 秒後兩個時鐘穩定運行：owned = 2.0s, tone = 12.0s（offset = -10.0s）
+      ownedCurrentTime = 2.0;
+      toneCurrentTime = 12.0;
+
+      // 預備拍收音 [1.0s, 2.0s) 與正式第 1 小節 [2.0s, 3.0s)
+      capturedOnAudioProcess!({
+        playbackTime: 2.0,
+        inputBuffer: { getChannelData: () => new Float32Array(1000).fill(0.2) },
+      } as unknown as AudioProcessingEvent);
+
+      // Tone.Transport 告知第 1 拍發生在 tone 時鐘 12.0s（對應 owned 時鐘 2.0s）
+      recorder.markScoreStart(12.0);
+
+      capturedOnAudioProcess!({
+        playbackTime: 3.0,
+        inputBuffer: { getChannelData: () => new Float32Array(1000).fill(0.9) },
+      } as unknown as AudioProcessingEvent);
+
+      // Tone.Transport 告知結尾發生在 tone 時鐘 13.0s（對應 owned 時鐘 3.0s）
+      const result = recorder.stop(13.0);
+
+      expect(result.reachedScoreStart).toBe(true);
+      expect(result.durationSec).toBeCloseTo(1.0, 5);
+      expect(result.pcm.length).toBe(1000);
+      expect(result.pcm[0]).toBeCloseTo(0.9, 5);
+      expect(stopTrack).toHaveBeenCalledTimes(1);
+      // 獨立建立的 AudioContext 應於停止時確實關閉釋放
+      expect(ownedClose).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: originalWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
+  });
 });

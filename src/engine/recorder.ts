@@ -30,6 +30,7 @@ export type RecorderErrorCode =
   | 'PERMISSION_DENIED'
   | 'NO_MICROPHONE'
   | 'DEVICE_IN_USE'
+  | 'AUDIO_PIPELINE_ERROR'
   | 'UNKNOWN';
 
 export class RecorderError extends Error {
@@ -196,7 +197,9 @@ export class SightSingingRecorder {
   private stream: MediaStream | null = null;
   private audioContext: AudioContext | null = null;
   private ownsAudioContext = false;
-  /** 若未能共用 Tone 的 AudioContext，記錄 recorderCtx.currentTime - sharedCtx.currentTime 換算偏移 */
+  /** 與 Tone.Transport 共用時間座標的參考時鐘（即使為 standardized-audio-context 封裝亦具備 .currentTime） */
+  private referenceClock: { readonly currentTime: number; readonly state?: string } | null = null;
+  /** 若採獨立原生 AudioContext，記錄 recorderCtx.currentTime - referenceClock.currentTime 換算偏移 */
   private clockOffsetSec = 0;
 
   private sourceNode: MediaStreamAudioSourceNode | null = null;
@@ -258,6 +261,7 @@ export class SightSingingRecorder {
 
       this.audioContext = ctx;
       this.ownsAudioContext = ownsContext;
+      this.referenceClock = sharedAudioContext ?? null;
       this.clockOffsetSec = clockOffset;
       this.sourceNode = source;
       this.chunks = [];
@@ -282,8 +286,33 @@ export class SightSingingRecorder {
       return { sampleRate: ctx.sampleRate };
     } catch (error) {
       this.releaseResources();
-      throw classifyMicrophoneError(error);
+      if (error instanceof RecorderError) {
+        throw error;
+      }
+      const detail =
+        error instanceof Error && error.message ? `：${error.message}` : '';
+      throw new RecorderError(
+        'AUDIO_PIPELINE_ERROR',
+        `建立麥克風錄音管線失敗${detail}`
+      );
     }
+  }
+
+  /**
+   * 讀取目前錄音 AudioContext 與 Tone 參考時鐘的即時偏移（秒）。
+   * 於預備拍結束進入第 1 拍時再即時取樣，可避開剛 new AudioContext() 尚未暖機時的初始 currentTime 停滯誤差。
+   */
+  private measureCurrentClockOffset(): number {
+    if (
+      !this.ownsAudioContext ||
+      !this.audioContext ||
+      !this.referenceClock ||
+      this.referenceClock.state === 'closed'
+    ) {
+      return 0;
+    }
+    const diff = this.audioContext.currentTime - this.referenceClock.currentTime;
+    return Number.isFinite(diff) ? diff : this.clockOffsetSec;
   }
 
   /**
@@ -293,6 +322,7 @@ export class SightSingingRecorder {
   public markScoreStart(sharedAudioTimeSec: number): void {
     if (!this.isCapturing) return;
     if (this.scoreStartAudioTimeSec !== null) return;
+    this.clockOffsetSec = this.measureCurrentClockOffset();
     this.scoreStartAudioTimeSec = sharedAudioTimeSec + this.clockOffsetSec;
   }
 
@@ -304,10 +334,12 @@ export class SightSingingRecorder {
     const sampleRate = this.audioContext?.sampleRate ?? 48000;
     const chunksSnapshot = this.chunks;
     const startTime = this.scoreStartAudioTimeSec;
+    const activeOffset =
+      startTime !== null ? this.clockOffsetSec : this.measureCurrentClockOffset();
     const endTime =
       typeof sharedEndAudioTimeSec === 'number' &&
       Number.isFinite(sharedEndAudioTimeSec)
-        ? sharedEndAudioTimeSec + this.clockOffsetSec
+        ? sharedEndAudioTimeSec + activeOffset
         : null;
 
     this.releaseResources();
@@ -369,7 +401,22 @@ export class SightSingingRecorder {
     ownsContext: boolean;
     clockOffset: number;
   }> {
-    if (sharedCtx && sharedCtx.state !== 'closed') {
+    const AudioCtxCtor =
+      typeof window !== 'undefined'
+        ? window.AudioContext ||
+          (window as unknown as { webkitAudioContext?: typeof AudioContext })
+            .webkitAudioContext
+        : globalThis.AudioContext;
+
+    // 重要：Tone.js 15 底層使用 standardized-audio-context 封裝（非原生 window.AudioContext），
+    // 直接傳給原生 AudioWorkletNode 會拋 TypeError，且 standardized-audio-context 未實作 createScriptProcessor。
+    // 因此僅當 sharedCtx 確為原生 AudioContext 實例（或非瀏覽器測試 mock 環境）時才直接共用。
+    const canDirectlyShare =
+      Boolean(sharedCtx) &&
+      sharedCtx!.state !== 'closed' &&
+      (typeof AudioCtxCtor !== 'function' || sharedCtx instanceof AudioCtxCtor);
+
+    if (canDirectlyShare && sharedCtx) {
       try {
         if (sharedCtx.state === 'suspended') {
           await sharedCtx.resume();
@@ -385,13 +432,6 @@ export class SightSingingRecorder {
         // 部分瀏覽器在麥克風取樣率與共用 Context 不一致時會拋錯，優雅降級至獨立 AudioContext
       }
     }
-
-    const AudioCtxCtor =
-      typeof window !== 'undefined'
-        ? window.AudioContext ||
-          (window as unknown as { webkitAudioContext?: typeof AudioContext })
-            .webkitAudioContext
-        : globalThis.AudioContext;
 
     if (!AudioCtxCtor) {
       throw new RecorderError(
@@ -478,6 +518,12 @@ export class SightSingingRecorder {
     source: MediaStreamAudioSourceNode,
     sink: GainNode
   ): void {
+    if (typeof ctx.createScriptProcessor !== 'function') {
+      throw new RecorderError(
+        'AUDIO_PIPELINE_ERROR',
+        '目前瀏覽器無法初始化 AudioWorklet 或 ScriptProcessor 錄音節點。'
+      );
+    }
     const bufferSize = 1024;
     const processor = ctx.createScriptProcessor(bufferSize, 1, 1);
     processor.onaudioprocess = (event: AudioProcessingEvent) => {
@@ -565,6 +611,7 @@ export class SightSingingRecorder {
     }
     this.audioContext = null;
     this.ownsAudioContext = false;
+    this.referenceClock = null;
     this.clockOffsetSec = 0;
   }
 }
