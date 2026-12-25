@@ -58,6 +58,10 @@ export interface AudioPlaybackCallbacks {
   onCursorUpdate?: (cursor: PlaybackCursor | null) => void;
   onComplete?: () => void;
   onStandaloneMetronomeChange?: (active: boolean) => void;
+  /** 預備拍結束、精準進入第 1 小節第 1 拍當下之 Web Audio 排程時間戳（秒，不經 Tone.Draw 視覺延遲） */
+  onScoreStartAudioTime?: (audioTimeSec: number) => void;
+  /** 樂譜自然播放至結尾當下之 Web Audio 排程時間戳（秒） */
+  onScoreEndAudioTime?: (audioTimeSec: number) => void;
 }
 
 /**
@@ -108,6 +112,8 @@ export class ScoreAudioPlayer {
   private subdivideMetronomeBeat = false;
   private countInEnabled = true;
   private loopEnabled = false;
+  /** 視唱錄音進行中旗標：啟用時單輪結束不自動重播，確保錄音正常結尾 */
+  private recordingMode = false;
   private satbMixer: SatbMixerState = {
     mutedParts: { soprano: false, alto: false, tenor: false, bass: false },
     focusedPart: null,
@@ -140,6 +146,29 @@ export class ScoreAudioPlayer {
 
   public getStatus(): PlaybackStatus {
     return this.status;
+  }
+
+  /**
+   * 取得底層原生 AudioContext（供視唱錄音管線共用同一組硬體音訊時鐘以精準對齊預備拍與第 1 拍）
+   */
+  public getRawAudioContext(): AudioContext | null {
+    try {
+      const ctx = Tone.getContext();
+      const raw = (ctx as unknown as { rawContext?: unknown }).rawContext;
+      if (raw && typeof (raw as AudioContext).createMediaStreamSource === 'function') {
+        return raw as AudioContext;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * 設定是否處於視唱錄音模式（錄音模式中曲目結尾會自然完成而非循環重播）
+   */
+  public setRecordingMode(enabled: boolean): void {
+    this.recordingMode = enabled;
   }
 
   public isStandaloneMetronomeRunning(): boolean {
@@ -778,7 +807,12 @@ export class ScoreAudioPlayer {
       }
     }
 
-    // 4. 排程視覺游標更新（進入第 1 個樂譜點時原子性地離開 count-in 並切換為 playing）
+    // 4a. 精準排程第 1 小節第 1 拍的音訊時鐘回呼（供視唱錄音管線記錄 t = 0 基準時間戳）
+    scheduleGuarded(unitsToTicks(offsetUnits), (time) => {
+      this.callbacks.onScoreStartAudioTime?.(time);
+    });
+
+    // 4b. 排程視覺游標更新（進入第 1 個樂譜點時原子性地離開 count-in 並切換為 playing）
     const sortedGlobalUnits = Array.from(cursorPointsByGlobalUnit.keys()).sort(
       (a, b) => a - b
     );
@@ -811,12 +845,16 @@ export class ScoreAudioPlayer {
       });
     }
 
-    // 5. 樂譜結尾排程：若開啟循環播放則自動從頭重新演奏，否則停止並通知上層
+    // 5. 樂譜結尾排程：若開啟循環播放且非錄音模式則自動從頭重新演奏，否則停止並通知上層
     const endUnit = offsetUnits + score.totalUnits;
     scheduleGuarded(unitsToTicks(endUnit), (time) => {
+      const shouldLoop = this.loopEnabled && !this.recordingMode && Boolean(this.score);
+      if (!shouldLoop) {
+        this.callbacks.onScoreEndAudioTime?.(time);
+      }
       Tone.getDraw().schedule(() => {
         if (mySession !== this.sessionId) return;
-        if (this.loopEnabled && this.score) {
+        if (this.loopEnabled && !this.recordingMode && this.score) {
           this.restartLoopCycle();
           return;
         }

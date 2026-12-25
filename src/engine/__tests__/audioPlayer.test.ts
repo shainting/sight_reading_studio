@@ -649,4 +649,64 @@ describe('ScoreAudioPlayer 預備拍與重啟時序防護', () => {
       'G5',
     ]);
   });
+
+  it('錄音模式下於第 1 小節第 1 拍與樂譜結尾觸發精準音訊時間戳回呼，且單輪結束不循環重播', async () => {
+    const score = generateScore({
+      instrument: 'vocal_solo',
+      vocalPart: 'soprano',
+      level: 1,
+      timeSignature: '4/4',
+      keySignature: 'C',
+      mode: 'major',
+      measureCount: 4,
+      seed: 4444,
+    });
+
+    const player = new ScoreAudioPlayer();
+    const startAudioTimes: number[] = [];
+    const endAudioTimes: number[] = [];
+    let completedCount = 0;
+
+    player.setCallbacks({
+      onScoreStartAudioTime: (t) => startAudioTimes.push(t),
+      onScoreEndAudioTime: (t) => endAudioTimes.push(t),
+      onComplete: () => {
+        completedCount += 1;
+      },
+    });
+
+    player.loadScore(score, {
+      bpm: 120,
+      pitchSoundEnabled: true,
+      metronomeEnabled: true,
+      countInEnabled: true,
+      loopEnabled: true, // 即使勾選循環播放，錄音模式也應單輪結束
+    });
+    player.setRecordingMode(true);
+
+    await player.play();
+    const startTime = mockState.startCalls[0].time;
+
+    // 4/4 預備拍 1 小節 = 48 units = 768i；觸發 768i 應精準回報第 1 拍音訊時間戳
+    const m1Events = mockState.scheduled.filter((s) => s.tickStr === '768i');
+    expect(m1Events.length).toBeGreaterThan(0);
+    for (const ev of m1Events) {
+      ev.cb(startTime + 2.0);
+    }
+    expect(startAudioTimes).toEqual([startTime + 2.0]);
+
+    // 樂譜結尾 = (48 + 4 * 48) = 240 units = 3840i
+    const endEvents = mockState.scheduled.filter((s) => s.tickStr === '3840i');
+    expect(endEvents.length).toBeGreaterThan(0);
+    mockState.now = startTime + 10.0;
+    for (const ev of endEvents) {
+      ev.cb(startTime + 10.0);
+    }
+
+    expect(endAudioTimes).toEqual([startTime + 10.0]);
+    expect(completedCount).toBe(1);
+    expect(player.getStatus()).toBe('ended');
+    // 不可因 loopEnabled 觸發第二次 start()
+    expect(mockState.startCalls.length).toBe(1);
+  });
 });

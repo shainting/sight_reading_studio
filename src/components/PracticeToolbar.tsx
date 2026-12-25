@@ -22,7 +22,9 @@ import {
   Headphones,
   Layers,
   ListOrdered,
+  Loader2,
   Menu,
+  Mic,
   Music2,
   Play,
   Repeat,
@@ -65,6 +67,7 @@ import {
 
 export interface PracticeToolbarProps {
   onTogglePlay: () => void;
+  onToggleRecord: () => void;
   onPlayTunerHint: () => void;
   onNextScore: () => void;
   onCopySeed: (seed: number) => void;
@@ -80,10 +83,13 @@ export interface PracticeToolbarProps {
   onToggleSatbFocus: (part: VocalPartId) => void;
   isTunerPlaying?: boolean;
   isStandaloneMetronomePlaying?: boolean;
+  isRecording?: boolean;
+  isAnalyzingPitch?: boolean;
 }
 
 export function PracticeToolbar({
   onTogglePlay,
+  onToggleRecord,
   onPlayTunerHint,
   onNextScore,
   onCopySeed,
@@ -99,6 +105,8 @@ export function PracticeToolbar({
   onToggleSatbFocus,
   isTunerPlaying = false,
   isStandaloneMetronomePlaying = false,
+  isRecording = false,
+  isAnalyzingPitch = false,
 }: PracticeToolbarProps) {
   const {
     currentScore,
@@ -710,6 +718,48 @@ export function PracticeToolbar({
             ) : (
               <Play className="h-4 w-4 fill-current" />
             )}
+          </button>
+
+          {/* 視唱同步錄音／停止按鈕 */}
+          <button
+            type="button"
+            onClick={onToggleRecord}
+            disabled={isAnalyzingPitch}
+            aria-pressed={isRecording}
+            aria-label={
+              isAnalyzingPitch
+                ? '正在分析音高'
+                : isRecording
+                  ? '停止視唱錄音'
+                  : '開始視唱錄音'
+            }
+            title={
+              isAnalyzingPitch
+                ? 'Web Worker 正在分析錄音音高…'
+                : isRecording
+                  ? '停止錄音並分析音高（Piano Roll）'
+                  : '開始同步視唱錄音（自動銜接預備拍並於結束後繪製 Piano Roll）'
+            }
+            data-testid="transport-record-button"
+            className={`inline-flex h-8 items-center justify-center gap-1 rounded-lg border px-2.5 text-xs font-semibold transition-all active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-60 ${
+              isRecording
+                ? 'border-rose-600 bg-rose-600 text-white shadow-xs hover:bg-rose-700'
+                : 'border-rose-200 bg-rose-50/80 text-rose-700 hover:border-rose-300 hover:bg-rose-100'
+            }`}
+          >
+            {isAnalyzingPitch ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : isRecording ? (
+              <>
+                <span className="h-2 w-2 animate-pulse rounded-full bg-white" />
+                <Square className="h-3 w-3 fill-current" />
+              </>
+            ) : (
+              <Mic className="h-4 w-4" />
+            )}
+            <span className="hidden md:inline">
+              {isAnalyzingPitch ? '分析中' : isRecording ? '停止錄音' : '錄音'}
+            </span>
           </button>
 
           {/* 「播放選項」純圖示下拉清單（音高聲音、節拍器聲音、預備拍、循環播放） */}
