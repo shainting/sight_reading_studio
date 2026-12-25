@@ -70,19 +70,21 @@ function midiToVexInfo(midi: number) {
 }
 
 function getRhythmCodesForLevel(level: DifficultyLevel): DurationCode[] {
-  if (level === 1) return ['w', 'h', 'hd', 'q'];
-  if (level === 2) return ['w', 'h', 'hd', 'q', '8'];
-  if (level <= 4) return ['w', 'h', 'hd', 'q', 'qd', '8'];
+  if (level <= 2) return ['w', 'h', 'hd', 'q', 'qd'];
+  if (level <= 5) return ['w', 'h', 'hd', 'q', 'qd', '8'];
   return ['w', 'h', 'hd', 'q', 'qd', '8', '8d', '16'];
 }
 
-function getRestCodesForLevel(level: DifficultyLevel): Array<'h' | 'q' | '8'> {
-  if (level === 1) return [];
-  if (level <= 3) return ['h', 'q'];
-  return ['h', 'q', '8'];
+function getRestCodesForLevel(
+  level: DifficultyLevel
+): Array<'h' | 'hd' | 'q' | 'qd' | '8'> {
+  if (level === 1) return ['qd'];
+  if (level <= 4) return ['h', 'hd', 'q', 'qd'];
+  return ['h', 'hd', 'q', 'qd', '8'];
 }
 
 const LEAP_LABELS: Record<number, string> = {
+  1: '2 度',
   2: '3 度',
   3: '4 度',
   4: '5 度',
@@ -253,15 +255,19 @@ export function LevelPreviewPanel({
       invisibleStave.setContext(context).draw();
 
       const notes = restCodes.map((code) => {
-        const { dur } = toVexDuration(code, true);
-        return new StaveNote({
+        const { dur, dotted } = toVexDuration(code, true);
+        const sn = new StaveNote({
           clef: 'treble',
           keys: ['b/4'],
           duration: dur,
         });
+        if (dotted) {
+          Dot.buildAndAttach([sn], { all: true });
+        }
+        return sn;
       });
 
-      const voice = new Voice({ num_beats: 8, beat_value: 4 })
+      const voice = new Voice({ num_beats: 16, beat_value: 4 })
         .setStrict(false)
         .addTickables(notes);
 
@@ -272,11 +278,12 @@ export function LevelPreviewPanel({
     }
   }, [level]);
 
+  const restCodes = getRestCodesForLevel(level);
   const featureFlags = [
-    { label: '連音八分音符', enabled: level >= 2 },
-    { label: '附點節奏', enabled: level >= 3 },
-    { label: '切分節奏', enabled: level >= 4 },
-    { label: '十六分音符', enabled: level >= 5 },
+    { label: '主音開場', enabled: level <= 4 },
+    { label: '八分音符', enabled: level >= 3 },
+    { label: '八分休止符', enabled: level >= 5 },
+    { label: '十六分音符', enabled: level >= 6 },
   ];
 
   return (
@@ -320,7 +327,7 @@ export function LevelPreviewPanel({
       {/* 3. Rests 休止符 */}
       <div className="grid grid-cols-[88px_1fr] items-center gap-3 border-t border-slate-100 pt-3">
         <div className="text-xs font-semibold text-slate-500">休止符</div>
-        {level === 1 ? (
+        {restCodes.length === 0 ? (
           <span className="text-xs font-medium text-slate-400">
             無休止符（專注連續讀譜）
           </span>

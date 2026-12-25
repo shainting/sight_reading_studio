@@ -359,19 +359,48 @@ describe('generator 演算法樂譜生成引擎', () => {
                         }
                         runningInMeasure += ev.durationUnits;
 
+                        const isMelodyVoice =
+                          voice.voiceId === 'melody' ||
+                          voice.voiceId === 'treble' ||
+                          voice.voiceId === 'soprano';
+
                         if (ev.isRest) {
                           if (ev.pitches.length !== 0) {
                             throw new Error(`休止符不可帶音高：${ev.id}`);
                           }
-                          if (
-                            (voice.voiceId === 'melody' ||
-                              voice.voiceId === 'treble' ||
-                              voice.voiceId === 'soprano') &&
-                            level <= 1
-                          ) {
-                            throw new Error(`Level 1 不可出現休止符：${ev.id}`);
+                          if (isMelodyVoice) {
+                            if (level === 1 && ev.duration !== 'qd') {
+                              throw new Error(
+                                `Level 1 僅允許附點四分休止符（qd），實際為 ${ev.duration}：${ev.id}`
+                              );
+                            }
+                            if (level <= 4 && ev.duration === '8') {
+                              throw new Error(
+                                `Level 1～4 不可出現八分休止符：${ev.id}`
+                              );
+                            }
                           }
                         } else {
+                          if (isMelodyVoice) {
+                            if (
+                              level <= 2 &&
+                              (ev.duration === '8' ||
+                                ev.duration === '8d' ||
+                                ev.duration === '16')
+                            ) {
+                              throw new Error(
+                                `Level 1～2 不可出現八分／十六分音符（${ev.duration}）：${ev.id}`
+                              );
+                            }
+                            if (
+                              level <= 5 &&
+                              (ev.duration === '8d' || ev.duration === '16')
+                            ) {
+                              throw new Error(
+                                `Level 1～5 不可出現附點八分／十六分音符（${ev.duration}）：${ev.id}`
+                              );
+                            }
+                          }
                           if (ev.pitches.length < 1) {
                             throw new Error(`非休止事件缺少音高：${ev.id}`);
                           }
@@ -433,12 +462,19 @@ describe('generator 演算法樂譜生成引擎', () => {
                     }
                   }
 
-                  // 首音必須落於主和弦（1 / 3 / 5 級）
+                  // 首音規則：Level 1～4 強制從該調性主音（Tonic, scaleDegree === 0）開始；Level 5+ 落於主和弦（1 / 3 / 5 級）
                   const firstMeasureEvents = score.measures[0].voices[0].events;
-                  if (
-                    firstMeasureEvents[0].isRest ||
-                    ![0, 2, 4].includes(firstMeasureEvents[0].pitches[0].scaleDegree)
-                  ) {
+                  if (firstMeasureEvents[0].isRest) {
+                    throw new Error(`首音不可為休止符（seed=${seed}）`);
+                  }
+                  const firstDegree = firstMeasureEvents[0].pitches[0].scaleDegree;
+                  if (level <= 4) {
+                    if (firstDegree !== 0) {
+                      throw new Error(
+                        `Level ${level} 首音必須為主音（scaleDegree=0），實際為 ${firstDegree}（seed=${seed}）`
+                      );
+                    }
+                  } else if (![0, 2, 4].includes(firstDegree)) {
                     throw new Error(`首音未落於主和弦（seed=${seed}）`);
                   }
 

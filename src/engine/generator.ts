@@ -120,15 +120,25 @@ function findNearestScaleIndexByDegree(
 }
 
 /**
- * 挑選初始開場音（落於主和弦 I / i：1、3、5 級，優先主音 1）
+ * 挑選初始開場音：
+ * - 前 4 個等級（Level 1 ～ Level 4）：強制從該調性的主音（Tonic，scaleDegree === 0）開始
+ * - Level 5 以上：落於主和弦 I / i（1、3、5 級，優先主音 1）
  */
-function chooseOpeningNoteIndex(scale: readonly Pitch[], prng: Prng): number {
+function chooseOpeningNoteIndex(
+  scale: readonly Pitch[],
+  prng: Prng,
+  forceTonic: boolean
+): number {
   const candidates: WeightedChoice<number>[] = [];
   const idealCenter = Math.floor(scale.length * 0.38);
 
   for (let i = 0; i < scale.length; i += 1) {
     const deg = scale[i].scaleDegree;
-    if (deg !== 0 && deg !== 2 && deg !== 4) continue;
+    if (forceTonic) {
+      if (deg !== 0) continue;
+    } else if (deg !== 0 && deg !== 2 && deg !== 4) {
+      continue;
+    }
 
     let weight = deg === 0 ? 60 : deg === 4 ? 24 : 16;
     const distFromIdeal = Math.abs(i - idealCenter);
@@ -1225,7 +1235,7 @@ export function generateScore(config: ScoreConfig): GeneratedScore {
     .filter((idx) => idx !== -1);
 
   const pitchIndexBySlot = new Map<number, number>();
-  let prevIdx = chooseOpeningNoteIndex(melodyScale, prng);
+  let prevIdx = chooseOpeningNoteIndex(melodyScale, prng, config.level <= 4);
   let lastDelta = 0;
   let consecutiveRepeats = 0;
 

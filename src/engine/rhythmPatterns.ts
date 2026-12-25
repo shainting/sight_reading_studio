@@ -33,39 +33,43 @@ function expandTokens(raw: readonly RawToken[]): RhythmToken[] {
 
 /**
  * 單拍子（4/4, 3/4, 2/4）1 拍積木（12 units）
+ * 對齊 SRF 前 5 等級：
+ * - L1：僅 q（無休止、無八分）
+ * - L2：q + qr（無八分）
+ * - L3～L4：加入 8+8（無八分休止、無十六分）
+ * - L5：加入 8r 八分休止（無十六分／附點八分）
+ * - L6+：加入 8d 與 16 十六分細分
  */
 function getSimpleOneBeatPatterns(
   level: DifficultyLevel,
   allowRestHere: boolean
 ): WeightedChoice<readonly RawToken[]>[] {
   const choices: WeightedChoice<readonly RawToken[]>[] = [
-    { value: [{ d: 'q' }], weight: level <= 2 ? 60 : level <= 5 ? 38 : 26 },
+    { value: [{ d: 'q' }], weight: level <= 2 ? 75 : level <= 5 ? 42 : 26 },
   ];
 
-  if (level >= 2) {
-    choices.push({ value: [{ d: '8' }, { d: '8' }], weight: level === 2 ? 35 : 38 });
-  }
   if (level >= 2 && allowRestHere) {
-    choices.push({ value: [{ d: 'q', r: true }], weight: level === 2 ? 12 : 14 });
+    choices.push({ value: [{ d: 'q', r: true }], weight: level === 2 ? 15 : 14 });
   }
-  if (level >= 4 && allowRestHere) {
+  if (level >= 3) {
+    choices.push({ value: [{ d: '8' }, { d: '8' }], weight: level === 3 ? 34 : 38 });
+  }
+  if (level >= 5 && allowRestHere) {
     choices.push(
       { value: [{ d: '8', r: true }, { d: '8' }], weight: 10 },
       { value: [{ d: '8' }, { d: '8', r: true }], weight: 8 }
     );
   }
-  if (level >= 5) {
+  if (level >= 6) {
     choices.push(
       { value: [{ d: '8d' }, { d: '16' }], weight: level >= 7 ? 24 : 20 },
       { value: [{ d: '8' }, { d: '16' }, { d: '16' }], weight: level >= 7 ? 20 : 16 },
-      { value: [{ d: '16' }, { d: '16' }, { d: '8' }], weight: level >= 7 ? 20 : 15 }
+      { value: [{ d: '16' }, { d: '16' }, { d: '8' }], weight: level >= 7 ? 20 : 15 },
+      {
+        value: [{ d: '16' }, { d: '16' }, { d: '16' }, { d: '16' }],
+        weight: level === 6 ? 18 : level === 7 ? 24 : 30,
+      }
     );
-  }
-  if (level >= 6) {
-    choices.push({
-      value: [{ d: '16' }, { d: '16' }, { d: '16' }, { d: '16' }],
-      weight: level === 6 ? 18 : level === 7 ? 24 : 30,
-    });
   }
   if (level >= 7) {
     choices.push({
@@ -90,11 +94,11 @@ function getSimpleTwoBeatPatterns(
   allowRestHere: boolean
 ): WeightedChoice<readonly RawToken[]>[] {
   const choices: WeightedChoice<readonly RawToken[]>[] = [
-    { value: [{ d: 'h' }], weight: level === 1 ? 65 : level <= 5 ? 36 : 24 },
+    { value: [{ d: 'h' }], weight: level <= 2 ? 65 : level <= 5 ? 36 : 24 },
   ];
 
   if (level >= 2 && allowRestHere) {
-    choices.push({ value: [{ d: 'h', r: true }], weight: 9 });
+    choices.push({ value: [{ d: 'h', r: true }], weight: 10 });
   }
   if (level >= 3) {
     choices.push({ value: [{ d: 'qd' }, { d: '8' }], weight: level === 3 ? 35 : 30 });
@@ -115,40 +119,44 @@ function getSimpleTwoBeatPatterns(
 }
 
 /**
- * 複拍子（6/8）單一大拍積木（18 units = 3 個八分音符）
+ * 複拍子（6/8, 9/8, 12/8, 3/8）與不規則 3 八分拍群單一大拍積木（18 units）
+ * 對齊 SRF 前 5 等級：
+ * - L1～L2：僅 qd 與 qdr（無八分音符）
+ * - L3～L4：加入 q+8、8+8+8、8+q（無八分休止、無十六分）
+ * - L5：加入 8r 八分休止（無十六分／附點八分）
+ * - L6+：加入 8d 與 16 細分
  */
 function getCompoundOneBeatPatterns(
   level: DifficultyLevel,
   allowRestHere: boolean
 ): WeightedChoice<readonly RawToken[]>[] {
   const choices: WeightedChoice<readonly RawToken[]>[] = [
-    { value: [{ d: 'qd' }], weight: level === 1 ? 58 : level <= 5 ? 30 : 20 },
-    { value: [{ d: 'q' }, { d: '8' }], weight: level === 1 ? 42 : 30 },
+    { value: [{ d: 'qd' }], weight: level <= 2 ? 86 : level <= 5 ? 34 : 20 },
   ];
 
-  if (level >= 2) {
-    choices.push({ value: [{ d: '8' }, { d: '8' }, { d: '8' }], weight: 36 });
-  }
-  if (level >= 2 && allowRestHere) {
-    choices.push({ value: [{ d: 'qd', r: true }], weight: 9 });
+  if (allowRestHere) {
+    choices.push({
+      value: [{ d: 'qd', r: true }],
+      weight: level === 1 ? 10 : 12,
+    });
   }
   if (level >= 3) {
-    choices.push({ value: [{ d: '8' }, { d: 'q' }], weight: 14 });
+    choices.push(
+      { value: [{ d: 'q' }, { d: '8' }], weight: 32 },
+      { value: [{ d: '8' }, { d: '8' }, { d: '8' }], weight: 34 },
+      { value: [{ d: '8' }, { d: 'q' }], weight: 14 }
+    );
   }
-  if (level >= 4 && allowRestHere) {
+  if (level >= 5 && allowRestHere) {
     choices.push(
       { value: [{ d: 'q' }, { d: '8', r: true }], weight: 10 },
       { value: [{ d: '8', r: true }, { d: '8' }, { d: '8' }], weight: 9 }
     );
   }
-  if (level >= 5) {
-    choices.push(
-      { value: [{ d: '8d' }, { d: '16' }, { d: '8' }], weight: 22 },
-      { value: [{ d: '8' }, { d: '16' }, { d: '16' }, { d: '8' }], weight: 18 }
-    );
-  }
   if (level >= 6) {
     choices.push(
+      { value: [{ d: '8d' }, { d: '16' }, { d: '8' }], weight: 20 },
+      { value: [{ d: '8' }, { d: '16' }, { d: '16' }, { d: '8' }], weight: 18 },
       { value: [{ d: '8' }, { d: '8d' }, { d: '16' }], weight: 18 },
       { value: [{ d: '16' }, { d: '16' }, { d: '16' }, { d: '16' }, { d: '8' }], weight: 18 }
     );
@@ -173,8 +181,8 @@ function getHalfBeatPatterns(
   allowRestHere: boolean
 ): WeightedChoice<readonly RawToken[]>[] {
   const choices: WeightedChoice<readonly RawToken[]>[] = [
-    { value: [{ d: 'h' }], weight: level === 1 ? 56 : level <= 3 ? 38 : 26 },
-    { value: [{ d: 'q' }, { d: 'q' }], weight: level === 1 ? 44 : 36 },
+    { value: [{ d: 'h' }], weight: level <= 2 ? 56 : level <= 3 ? 38 : 26 },
+    { value: [{ d: 'q' }, { d: 'q' }], weight: level <= 2 ? 44 : 36 },
   ];
 
   if (level >= 2 && allowRestHere) {
@@ -183,19 +191,23 @@ function getHalfBeatPatterns(
       { value: [{ d: 'q', r: true }, { d: 'q' }], weight: 9 }
     );
   }
-  if (level >= 2) {
+  if (level >= 3) {
     choices.push(
       { value: [{ d: 'q' }, { d: '8' }, { d: '8' }], weight: 22 },
-      { value: [{ d: '8' }, { d: '8' }, { d: 'q' }], weight: 20 }
+      { value: [{ d: '8' }, { d: '8' }, { d: 'q' }], weight: 20 },
+      { value: [{ d: 'qd' }, { d: '8' }], weight: 26 }
     );
-  }
-  if (level >= 3) {
-    choices.push({ value: [{ d: 'qd' }, { d: '8' }], weight: 26 });
   }
   if (level >= 4) {
     choices.push(
       { value: [{ d: '8' }, { d: 'q' }, { d: '8' }], weight: 16 },
       { value: [{ d: '8' }, { d: '8' }, { d: '8' }, { d: '8' }], weight: 20 }
+    );
+  }
+  if (level >= 5 && allowRestHere) {
+    choices.push(
+      { value: [{ d: '8', r: true }, { d: '8' }, { d: 'q' }], weight: 8 },
+      { value: [{ d: 'q' }, { d: '8', r: true }, { d: '8' }], weight: 8 }
     );
   }
   if (level >= 6) {
@@ -219,7 +231,7 @@ function generateFinalMeasureRhythm(
       { value: [{ d: 'h' }, { d: 'h' }], weight: 35 },
       { value: [{ d: 'q' }, { d: 'q' }, { d: 'h' }], weight: 30 },
     ];
-    if (level >= 2) {
+    if (level >= 3) {
       options.push({ value: [{ d: '8' }, { d: '8' }, { d: 'q' }, { d: 'h' }], weight: 22 });
     }
     return expandTokens(prng.weightedPick(options));
@@ -230,7 +242,7 @@ function generateFinalMeasureRhythm(
       { value: [{ d: 'hd' }], weight: level <= 2 ? 55 : 35 },
       { value: [{ d: 'q' }, { d: 'h' }], weight: 35 },
     ];
-    if (level >= 2) {
+    if (level >= 3) {
       options.push({ value: [{ d: '8' }, { d: '8' }, { d: 'h' }], weight: 22 });
     }
     return expandTokens(prng.weightedPick(options));
@@ -241,7 +253,7 @@ function generateFinalMeasureRhythm(
       { value: [{ d: 'h' }], weight: 65 },
       { value: [{ d: 'q' }, { d: 'q' }], weight: 25 },
     ];
-    if (level >= 2) {
+    if (level >= 3) {
       options.push({ value: [{ d: '8' }, { d: '8' }, { d: 'q' }], weight: 20 });
     }
     return expandTokens(prng.weightedPick(options));
@@ -293,24 +305,23 @@ function generateFinalMeasureRhythm(
   if (timeSignature === '3/8') {
     const options: WeightedChoice<readonly RawToken[]>[] = [
       { value: [{ d: 'qd' }], weight: 65 },
-      { value: [{ d: 'q' }, { d: '8' }], weight: 35 },
     ];
+    if (level >= 3) {
+      options.push({ value: [{ d: 'q' }, { d: '8' }], weight: 35 });
+    }
     return expandTokens(prng.weightedPick(options));
   }
 
   if (timeSignature === '5/8') {
     const is23 = beatGrouping?.[0] === 2;
     const options: WeightedChoice<readonly RawToken[]>[] = is23
-      ? [
-          { value: [{ d: 'q' }, { d: 'qd' }], weight: 55 },
-          { value: [{ d: 'q' }, { d: 'q' }, { d: '8' }], weight: 30 },
-        ]
-      : [
-          { value: [{ d: 'qd' }, { d: 'q' }], weight: 55 },
-          { value: [{ d: 'q' }, { d: '8' }, { d: 'q' }], weight: 35 },
-        ];
-    if (level >= 2) {
+      ? [{ value: [{ d: 'q' }, { d: 'qd' }], weight: 55 }]
+      : [{ value: [{ d: 'qd' }, { d: 'q' }], weight: 55 }];
+    if (level >= 3) {
       options.push(
+        is23
+          ? { value: [{ d: 'q' }, { d: 'q' }, { d: '8' }], weight: 30 }
+          : { value: [{ d: 'q' }, { d: '8' }, { d: 'q' }], weight: 35 },
         is23
           ? { value: [{ d: '8' }, { d: '8' }, { d: 'qd' }], weight: 28 }
           : { value: [{ d: '8' }, { d: '8' }, { d: '8' }, { d: 'q' }], weight: 25 }
@@ -323,10 +334,7 @@ function generateFinalMeasureRhythm(
     const key = beatGrouping ? beatGrouping.join('+') : '2+2+3';
     const options: WeightedChoice<readonly RawToken[]>[] =
       key === '2+3+2'
-        ? [
-            { value: [{ d: 'q' }, { d: 'qd' }, { d: 'q' }], weight: 55 },
-            { value: [{ d: 'q' }, { d: 'q' }, { d: '8' }, { d: 'q' }], weight: 35 },
-          ]
+        ? [{ value: [{ d: 'q' }, { d: 'qd' }, { d: 'q' }], weight: 55 }]
         : key === '3+2+2'
           ? [
               { value: [{ d: 'qd' }, { d: 'h' }], weight: 48 },
@@ -336,14 +344,23 @@ function generateFinalMeasureRhythm(
               { value: [{ d: 'h' }, { d: 'qd' }], weight: 48 },
               { value: [{ d: 'q' }, { d: 'q' }, { d: 'qd' }], weight: 38 },
             ];
-    if (level >= 2) {
-      options.push(
-        key === '2+3+2'
-          ? { value: [{ d: '8' }, { d: '8' }, { d: 'qd' }, { d: 'q' }], weight: 26 }
-          : key === '3+2+2'
-            ? { value: [{ d: '8' }, { d: '8' }, { d: '8' }, { d: 'h' }], weight: 26 }
-            : { value: [{ d: '8' }, { d: '8' }, { d: 'q' }, { d: 'qd' }], weight: 26 }
-      );
+    if (level >= 3) {
+      if (key === '2+3+2') {
+        options.push(
+          { value: [{ d: 'q' }, { d: 'q' }, { d: '8' }, { d: 'q' }], weight: 35 },
+          { value: [{ d: '8' }, { d: '8' }, { d: 'qd' }, { d: 'q' }], weight: 26 }
+        );
+      } else if (key === '3+2+2') {
+        options.push({
+          value: [{ d: '8' }, { d: '8' }, { d: '8' }, { d: 'h' }],
+          weight: 26,
+        });
+      } else {
+        options.push({
+          value: [{ d: '8' }, { d: '8' }, { d: 'q' }, { d: 'qd' }],
+          weight: 26,
+        });
+      }
     }
     return expandTokens(prng.weightedPick(options));
   }
@@ -352,8 +369,13 @@ function generateFinalMeasureRhythm(
     const options: WeightedChoice<readonly RawToken[]>[] = [
       { value: [{ d: 'hd' }, { d: 'qd' }], weight: 42 },
       { value: [{ d: 'qd' }, { d: 'qd' }, { d: 'qd' }], weight: 34 },
-      { value: [{ d: 'q' }, { d: '8' }, { d: 'qd' }, { d: 'qd' }], weight: 24 },
     ];
+    if (level >= 3) {
+      options.push({
+        value: [{ d: 'q' }, { d: '8' }, { d: 'qd' }, { d: 'qd' }],
+        weight: 24,
+      });
+    }
     return expandTokens(prng.weightedPick(options));
   }
 
@@ -361,8 +383,13 @@ function generateFinalMeasureRhythm(
     const options: WeightedChoice<readonly RawToken[]>[] = [
       { value: [{ d: 'hd' }, { d: 'hd' }], weight: 46 },
       { value: [{ d: 'qd' }, { d: 'qd' }, { d: 'hd' }], weight: 34 },
-      { value: [{ d: 'q' }, { d: '8' }, { d: 'qd' }, { d: 'hd' }], weight: 24 },
     ];
+    if (level >= 3) {
+      options.push({
+        value: [{ d: 'q' }, { d: '8' }, { d: 'qd' }, { d: 'hd' }],
+        weight: 24,
+      });
+    }
     return expandTokens(prng.weightedPick(options));
   }
 
@@ -370,10 +397,12 @@ function generateFinalMeasureRhythm(
   const options68: WeightedChoice<readonly RawToken[]>[] = [
     { value: [{ d: 'hd' }], weight: level <= 2 ? 48 : 30 },
     { value: [{ d: 'qd' }, { d: 'qd' }], weight: 32 },
-    { value: [{ d: 'q' }, { d: '8' }, { d: 'qd' }], weight: 28 },
   ];
-  if (level >= 2) {
-    options68.push({ value: [{ d: '8' }, { d: '8' }, { d: '8' }, { d: 'qd' }], weight: 26 });
+  if (level >= 3) {
+    options68.push(
+      { value: [{ d: 'q' }, { d: '8' }, { d: 'qd' }], weight: 28 },
+      { value: [{ d: '8' }, { d: '8' }, { d: '8' }, { d: 'qd' }], weight: 26 }
+    );
   }
   return expandTokens(prng.weightedPick(options68));
 }
@@ -424,7 +453,9 @@ export function generateMeasureRhythm(
       if (slot === '4') {
         rawTokens.push({ d: 'w' });
       } else if (slot === '3') {
-        rawTokens.push({ d: 'hd' });
+        // Level 2+ 允許於非首拍出現附點二分休止符（hdr）
+        const useDottedHalfRest = level >= 2 && canRest && prng.chance(0.12);
+        rawTokens.push(useDottedHalfRest ? { d: 'hd', r: true } : { d: 'hd' });
       } else if (slot === '2') {
         rawTokens.push(...prng.weightedPick(getSimpleTwoBeatPatterns(level, canRest)));
       } else {
@@ -485,7 +516,8 @@ export function generateMeasureRhythm(
     slots.forEach((slot, idx) => {
       const canRest = !(options.isFirstMeasure && idx === 0);
       if (slot === '3') {
-        rawTokens.push({ d: 'hd' });
+        const useDottedHalfRest = level >= 2 && canRest && prng.chance(0.12);
+        rawTokens.push(useDottedHalfRest ? { d: 'hd', r: true } : { d: 'hd' });
       } else if (slot === '2') {
         rawTokens.push(...prng.weightedPick(getSimpleTwoBeatPatterns(level, canRest)));
       } else {
@@ -507,7 +539,8 @@ export function generateMeasureRhythm(
     slots.forEach((slot, idx) => {
       const canRest = !(options.isFirstMeasure && idx === 0);
       if (slot === '3') {
-        rawTokens.push({ d: 'hd' });
+        const useDottedHalfRest = level >= 2 && canRest && prng.chance(0.12);
+        rawTokens.push(useDottedHalfRest ? { d: 'hd', r: true } : { d: 'hd' });
       } else if (slot === '2') {
         rawTokens.push(...prng.weightedPick(getSimpleTwoBeatPatterns(level, canRest)));
       } else {

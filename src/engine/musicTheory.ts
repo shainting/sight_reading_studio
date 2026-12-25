@@ -817,13 +817,14 @@ export const DIFFICULTY_SPECS: Record<
   1: {
     level: 1,
     label: 'Level 1 · 入門啟蒙',
-    summary: '五指位置（6 度內）、全／二分／四分音符、無休止符、純級進為主',
+    summary:
+      '五指位置（6 度內）、全／二分／附點二分／四分／附點四分音符與附點四分休止符、純級進（最大 2 度）、主音開場',
     recommendedBpm: 60,
-    maxLeapSteps: 2,
-    stepwiseProbability: 0.86,
+    maxLeapSteps: 1,
+    stepwiseProbability: 0.92,
     largeLeapThreshold: 2,
-    allowRests: false,
-    restProbability: 0,
+    allowRests: true,
+    restProbability: 0.08,
     maxSpanDiatonicSteps: 5,
     ranges: {
       pianoTreble: { min: 57, max: 76 },
@@ -841,10 +842,11 @@ export const DIFFICULTY_SPECS: Record<
   2: {
     level: 2,
     label: 'Level 2 · 基礎視奏',
-    summary: '1 個八度內、加入連音八分音符與簡單休止符、最多三度跳進',
+    summary:
+      '1 個八度內、全／二分／四分與附點音符及休止符（無八分音符）、最多三度跳進、主音開場',
     recommendedBpm: 68,
     maxLeapSteps: 2,
-    stepwiseProbability: 0.78,
+    stepwiseProbability: 0.8,
     largeLeapThreshold: 2,
     allowRests: true,
     restProbability: 0.14,
@@ -864,11 +866,12 @@ export const DIFFICULTY_SPECS: Record<
   3: {
     level: 3,
     label: 'Level 3 · 進階初級',
-    summary: '9 度內、加入附點四分＋八分、最多四度跳進、左手開放五度',
+    summary:
+      '9 度內、加入八分音符與附點四分＋八分、二分／四分系休止符、最多三度跳進、主音開場',
     recommendedBpm: 76,
-    maxLeapSteps: 3,
-    stepwiseProbability: 0.74,
-    largeLeapThreshold: 3,
+    maxLeapSteps: 2,
+    stepwiseProbability: 0.76,
+    largeLeapThreshold: 2,
     allowRests: true,
     restProbability: 0.17,
     maxSpanDiatonicSteps: 8,
@@ -887,13 +890,14 @@ export const DIFFICULTY_SPECS: Record<
   4: {
     level: 4,
     label: 'Level 4 · 初中級過渡',
-    summary: '10 度內、加入八分休止符與切分節奏、最多五度跳進、左手柱式和弦',
+    summary:
+      '10 度內、加入切分節奏、二分／四分系休止符（無八分休止）、最多五度跳進、主音開場',
     recommendedBpm: 84,
     maxLeapSteps: 4,
-    stepwiseProbability: 0.71,
+    stepwiseProbability: 0.72,
     largeLeapThreshold: 3,
     allowRests: true,
-    restProbability: 0.2,
+    restProbability: 0.19,
     maxSpanDiatonicSteps: 9,
     ranges: {
       pianoTreble: { min: 57, max: 81 },
@@ -910,7 +914,8 @@ export const DIFFICULTY_SPECS: Record<
   5: {
     level: 5,
     label: 'Level 5 · 中級演奏',
-    summary: '1.5 個八度、加入附點八分＋十六分、最多六度跳進、左手分解三和弦',
+    summary:
+      '1.5 個八度、加入八分休止符、最多六度跳進、左手分解三和弦',
     recommendedBpm: 92,
     maxLeapSteps: 5,
     stepwiseProbability: 0.69,
@@ -933,7 +938,7 @@ export const DIFFICULTY_SPECS: Record<
   6: {
     level: 6,
     label: 'Level 6 · 中高級技巧',
-    summary: '近 2 個八度、加入連串十六分音符、最多七度跳進、阿爾貝提低音',
+    summary: '近 2 個八度、加入附點八分與連串十六分音符、最多七度跳進、阿爾貝提低音',
     recommendedBpm: 100,
     maxLeapSteps: 6,
     stepwiseProbability: 0.67,
