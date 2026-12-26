@@ -32,10 +32,13 @@ import { estimateGlobalLatency } from '@/engine/latencyAlignment';
 import type { AssessmentStrictness } from '@/engine/assessmentTypes';
 import type { PitchFrame } from '@/engine/pitchDetection';
 import {
+  detectInAppBrowser,
+  isSecureMicrophoneContext,
   RecorderError,
   SightSingingRecorder,
   type RecordedAudioResult,
 } from '@/engine/recorder';
+import { useWakeLock } from '@/hooks/useWakeLock';
 import {
   RecordingPlaybackController,
   type RecordingPlaybackMode,
@@ -148,6 +151,8 @@ export function PracticeStudio() {
 
   // 錄音前防呆設定：耳機提示（首次進入評分模式時讀取 localStorage）、錄音時靜音節拍器（保留視覺閃爍與游標）、錄音時關閉示範音高
   const [showHeadphoneTip, setShowHeadphoneTip] = useState<boolean>(false);
+  const [inAppBrowserName, setInAppBrowserName] = useState<string | null>(null);
+  const [isInsecureHttpEnv, setIsInsecureHttpEnv] = useState<boolean>(false);
   const [muteMetronomeDuringRecord, setMuteMetronomeDuringRecord] =
     useState<boolean>(false);
   const [muteGuidePitchDuringRecord, setMuteGuidePitchDuringRecord] =
@@ -183,6 +188,17 @@ export function PracticeStudio() {
   const [playbackPlayheadSec, setPlaybackPlayheadSec] = useState<number | null>(
     null
   );
+
+  // 螢幕常亮保護：播放預備拍、一般練習播放、獨立節拍器、視奏倒數、視唱錄音與重播錄音期間防止手機休眠
+  const shouldKeepScreenAwake =
+    playbackStatus === 'count-in' ||
+    playbackStatus === 'playing' ||
+    isStandaloneMetronomePlaying ||
+    assessmentState === 'count_in' ||
+    assessmentState === 'recording' ||
+    isPlayingRecording ||
+    (challengeMode && challengePhase === 'studying');
+  useWakeLock(shouldKeepScreenAwake);
 
   const handleDismissHeadphoneTip = useCallback(() => {
     setShowHeadphoneTip(false);
@@ -606,9 +622,13 @@ export function PracticeStudio() {
     if (assessmentState === 'analyzing') return;
 
     if (assessmentState === 'idle') {
+      // 同步喚醒行動端 AudioContext（使用者點擊手勢內）
+      void playerRef.current?.unlockAudioSync();
       stopRecordingPlayback();
       setRecorderAlert(null);
       setResultViewMode('score');
+      setInAppBrowserName(detectInAppBrowser());
+      setIsInsecureHttpEnv(!isSecureMicrophoneContext());
       try {
         setShowHeadphoneTip(
           window.localStorage.getItem(HEADPHONE_TIP_STORAGE_KEY) !== '1'
@@ -634,6 +654,9 @@ export function PracticeStudio() {
     if (!player || !st.currentScore) return;
     if (recordingSessionActiveRef.current) return;
 
+    // 行動端 Autoplay 防呆：在點擊事件的同步呼叫堆疊最前端立即呼叫 Tone.start()
+    const unlockPromise = player.unlockAudioSync();
+
     if (!recorderRef.current) {
       recorderRef.current = new SightSingingRecorder();
     }
@@ -648,6 +671,7 @@ export function PracticeStudio() {
     player.stop();
 
     try {
+      await unlockPromise;
       await player.ensureAudioUnlocked();
       await recorderRef.current.prepareAndStart(player.getRawAudioContext());
     } catch (error) {
@@ -759,6 +783,9 @@ export function PracticeStudio() {
     if (!recordingPlaybackRef.current) {
       recordingPlaybackRef.current = new RecordingPlaybackController();
     }
+    // 行動端防呆：於點擊事件同步堆疊內立即喚醒 Tone 與獨立回放 AudioContext
+    void playerRef.current?.unlockAudioSync();
+    recordingPlaybackRef.current.unlockSync();
 
     try {
       setIsPlayingRecording(true);
@@ -863,17 +890,21 @@ export function PracticeStudio() {
       stopRecordingPlayback();
     }
 
-    if (st.challengeMode && st.challengePhase === 'studying') {
-      st.setChallengePhase('playing');
-      st.setStudyRemainingSec(0);
-      await playerRef.current?.play();
-      return;
-    }
     if (st.playbackStatus === 'playing' || st.playbackStatus === 'count-in') {
       playerRef.current?.stop();
       if (st.challengeMode) {
         st.setChallengePhase('idle');
       }
+      return;
+    }
+
+    // 行動端防呆：確保首次點擊播放即在同步堆疊內喚醒 Tone.start()
+    void playerRef.current?.unlockAudioSync();
+
+    if (st.challengeMode && st.challengePhase === 'studying') {
+      st.setChallengePhase('playing');
+      st.setStudyRemainingSec(0);
+      await playerRef.current?.play();
       return;
     }
     if (st.playbackStatus === 'paused') {
@@ -956,6 +987,7 @@ export function PracticeStudio() {
   }, [setLoopEnabled]);
 
   const handleToggleStandaloneMetronome = useCallback(async () => {
+    void playerRef.current?.unlockAudioSync();
     await playerRef.current?.toggleStandaloneMetronome();
   }, []);
 
@@ -985,6 +1017,8 @@ export function PracticeStudio() {
     const st = usePracticeStore.getState();
     if (!st.currentScore || !playerRef.current) return;
 
+    void playerRef.current.unlockAudioSync();
+
     const plan = await playerRef.current.playTunerHint(
       st.currentScore,
       st.tunerHintType
@@ -1012,6 +1046,8 @@ export function PracticeStudio() {
   const handleNoteClick = useCallback(
     async (event: ScoreEvent, voiceId: VoiceId) => {
       if (event.isRest || event.pitches.length === 0 || !playerRef.current) return;
+
+      void playerRef.current.unlockAudioSync();
 
       const toneNotes = event.pitches.map((p) => p.toneNote);
       await playerRef.current.previewNotes(toneNotes, 0.72, 0.85);
@@ -1315,6 +1351,37 @@ export function PracticeStudio() {
                 </button>
               </div>
 
+              {/* 內建 WebView / 非 HTTPS 環境提前警示 */}
+              {inAppBrowserName && (
+                <div
+                  role="alert"
+                  data-testid="in-app-browser-warning"
+                  className="mt-2.5 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50/95 px-3 py-2 text-xs text-rose-900"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <span>
+                    <strong>偵測到 {inAppBrowserName} 內建瀏覽器：</strong>
+                    App 內建瀏覽器通常無法穩定開啟麥克風錄音。請點擊右上角或右下角選單，改用{' '}
+                    <strong>Chrome（Android）</strong> 或 <strong>Safari（iOS）</strong>{' '}
+                    開啟本頁。
+                  </span>
+                </div>
+              )}
+
+              {!inAppBrowserName && isInsecureHttpEnv && (
+                <div
+                  role="alert"
+                  data-testid="insecure-http-warning"
+                  className="mt-2.5 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50/95 px-3 py-2 text-xs text-rose-900"
+                >
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+                  <span>
+                    <strong>非 HTTPS 連線環境：</strong>
+                    行動與桌面瀏覽器僅允許在 HTTPS（或本機 localhost）開啟麥克風，請改以 HTTPS 網址開啟本站。
+                  </span>
+                </div>
+              )}
+
               {/* 首次啟用輕量耳機提示 */}
               {showHeadphoneTip && (
                 <div
@@ -1447,7 +1514,7 @@ export function PracticeStudio() {
             <span className="text-emerald-600/90">
               <span className="hidden md:inline">· </span>
               {isResultsReady
-                ? '滑鼠移至或點擊已評分音符可查看音準與節奏診斷'
+                ? '點擊或懸停已評分音符可查看音準與節奏診斷'
                 : '點擊五線譜音符可試聽音高'}
             </span>
           </div>

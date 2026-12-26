@@ -189,11 +189,11 @@ export function AssessmentPianoRollView({
         </div>
       </div>
 
-      {/* 單一水平捲動容器：左側 Sticky Y 軸 ＋ 右側雙層對齊畫布 */}
+      {/* 單一水平捲動容器：左側 Sticky Y 軸 ＋ 右側雙層對齊畫布（加入 touch-pan-x 與慣性捲動防誤觸縮放） */}
       <div
         ref={scrollContainerRef}
         data-testid="synchronized-piano-roll-scroller"
-        className="relative flex w-full overflow-x-auto bg-white"
+        className="relative flex w-full touch-pan-x overflow-x-auto overscroll-x-contain bg-white [-webkit-overflow-scrolling:touch]"
       >
         {/* 左側常駐 Sticky Y 軸欄（水平捲動時音名始終貼齊左緣可見） */}
         <div
@@ -361,7 +361,7 @@ export function AssessmentPianoRollView({
           </div>
         ) : (
           <span>
-            滑鼠移至下方音高曲線或上方已評分音符，即可檢視該時間點目標音、唱出音高與單音診斷（Y 軸：{midiToNoteName(rowMetrics.minMidi)} ～ {midiToNoteName(rowMetrics.maxMidi)}）
+            點擊或懸停下方音高曲線與上方已評分音符，即可檢視該時間點目標音、唱出音高與單音診斷（Y 軸：{midiToNoteName(rowMetrics.minMidi)} ～ {midiToNoteName(rowMetrics.maxMidi)}）
           </span>
         )}
       </div>

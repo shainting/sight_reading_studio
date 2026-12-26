@@ -26,6 +26,8 @@ export interface RecordedAudioResult {
 }
 
 export type RecorderErrorCode =
+  | 'IN_APP_BROWSER'
+  | 'INSECURE_CONTEXT'
   | 'NOT_SUPPORTED'
   | 'PERMISSION_DENIED'
   | 'NO_MICROPHONE'
@@ -74,39 +76,158 @@ registerProcessor('${PCM_WORKLET_PROCESSOR_NAME}', SightReadPcmCaptureProcessor)
 /** 記錄每個 AudioContext 是否已完成 Worklet 模組註冊，避免重複 addModule */
 const registeredWorkletContexts = new WeakSet<BaseAudioContext>();
 
+const IN_APP_BROWSER_PATTERNS: ReadonlyArray<{
+  pattern: RegExp;
+  label: string;
+}> = [
+  { pattern: /\bLine\//i, label: 'LINE' },
+  { pattern: /\bInstagram\b/i, label: 'Instagram' },
+  { pattern: /\b(FBAN|FBAV|FB_IAB)\b/i, label: 'Facebook' },
+  { pattern: /\bBarcelona\b|\bThreads\b/i, label: 'Threads' },
+  { pattern: /\bMicroMessenger\b/i, label: 'WeChat' },
+  { pattern: /\b(TikTok|musical_ly|BytedanceWebview)\b/i, label: 'TikTok' },
+];
+
 /**
- * 將原始 getUserMedia 例外轉換為語意明確的 RecorderError
+ * 偵測目前是否運行於 LINE / Instagram / Facebook 等行動 App 內建 WebView 瀏覽器
+ * 回傳偵測到的 App 名稱；一般獨立瀏覽器（Chrome / Safari / Edge / Firefox）回傳 null
  */
-export function classifyMicrophoneError(error: unknown): RecorderError {
+export function detectInAppBrowser(userAgent?: string): string | null {
+  const ua =
+    typeof userAgent === 'string'
+      ? userAgent
+      : typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string'
+        ? navigator.userAgent
+        : '';
+  if (!ua) return null;
+
+  for (const item of IN_APP_BROWSER_PATTERNS) {
+    if (item.pattern.test(ua)) {
+      return item.label;
+    }
+  }
+  return null;
+}
+
+export interface SecureContextEnvLike {
+  isSecureContext?: boolean;
+  protocol?: string;
+  hostname?: string;
+}
+
+/**
+ * 判斷目前執行環境是否符合瀏覽器 getUserMedia 所需的安全連線條件（HTTPS 或 localhost）
+ */
+export function isSecureMicrophoneContext(env?: SecureContextEnvLike): boolean {
+  if (env) {
+    if (env.isSecureContext === false) return false;
+    if (env.isSecureContext === true) return true;
+    const protocol = env.protocol ?? '';
+    const hostname = (env.hostname ?? '').toLowerCase();
+    if (!protocol) return true;
+    if (protocol === 'https:') return true;
+    return (
+      hostname === 'localhost' ||
+      hostname === '127.0.0.1' ||
+      hostname === '[::1]' ||
+      hostname.endsWith('.localhost')
+    );
+  }
+
+  if (typeof window === 'undefined') {
+    return true;
+  }
+
+  if (typeof window.isSecureContext === 'boolean') {
+    return window.isSecureContext;
+  }
+
+  const loc = window.location;
+  if (!loc || !loc.protocol) {
+    return true;
+  }
+  if (loc.protocol === 'https:') {
+    return true;
+  }
+  const host = (loc.hostname ?? '').toLowerCase();
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '[::1]' ||
+    host.endsWith('.localhost')
+  );
+}
+
+/**
+ * 將原始 getUserMedia 例外轉換為語意明確、行動端友善的 RecorderError
+ */
+export function classifyMicrophoneError(
+  error: unknown,
+  env?: { userAgent?: string; secureEnv?: SecureContextEnvLike }
+): RecorderError {
   if (error instanceof RecorderError) return error;
 
+  const inAppBrowser = detectInAppBrowser(env?.userAgent);
   const domName =
     typeof error === 'object' && error !== null && 'name' in error
       ? String((error as { name?: unknown }).name)
       : '';
 
+  if (
+    domName === 'SecurityError' ||
+    !isSecureMicrophoneContext(env?.secureEnv)
+  ) {
+    return new RecorderError(
+      'INSECURE_CONTEXT',
+      '非 HTTPS 安全連線環境不支援存取麥克風。請改用 HTTPS 網址開啟本站（本機測試請使用 localhost）。'
+    );
+  }
+
   if (domName === 'NotAllowedError' || domName === 'PermissionDeniedError') {
+    if (inAppBrowser) {
+      return new RecorderError(
+        'IN_APP_BROWSER',
+        `偵測到您正在使用 ${inAppBrowser} 內建瀏覽器，無法穩定授權或開啟麥克風。請點選右上角／右下角選單，改用 Chrome 或 Safari 開啟本頁。`
+      );
+    }
     return new RecorderError(
       'PERMISSION_DENIED',
-      '麥克風權限被拒絕，請於瀏覽器網址列允許存取麥克風後再試。'
+      '麥克風權限被拒絕。請點擊瀏覽器網址列左側的「鎖頭／設定圖示」重新允許麥克風權限，再重新整理頁面後試一次。'
     );
   }
   if (domName === 'NotFoundError' || domName === 'DevicesNotFoundError') {
     return new RecorderError(
       'NO_MICROPHONE',
-      '偵測不到可用的麥克風裝置，請確認麥克風已正確連接。'
+      '找不到可用的麥克風裝置。請確認手機或電腦麥克風已正確連接且未被系統停用。'
     );
   }
-  if (domName === 'NotReadableError' || domName === 'TrackStartError') {
+  if (
+    domName === 'NotReadableError' ||
+    domName === 'TrackStartError' ||
+    domName === 'AbortError'
+  ) {
     return new RecorderError(
       'DEVICE_IN_USE',
-      '無法開啟麥克風，可能正被其他應用程式佔用中。'
+      '無法開啟麥克風，可能正被其他應用程式（如通話或錄音軟體）佔用中，請先關閉後再試。'
     );
   }
   if (domName === 'OverconstrainedError' || domName === 'TypeError') {
+    if (inAppBrowser) {
+      return new RecorderError(
+        'IN_APP_BROWSER',
+        `偵測到您正在使用 ${inAppBrowser} 內建瀏覽器，內建瀏覽器不支援完整音訊錄音功能。請改用 Chrome 或 Safari 開啟本頁。`
+      );
+    }
     return new RecorderError(
       'NOT_SUPPORTED',
-      '目前瀏覽器或裝置不支援此麥克風錄音設定。'
+      '目前瀏覽器或裝置不支援此麥克風錄音設定，建議更新或改用最新版 Chrome／Safari。'
+    );
+  }
+
+  if (inAppBrowser) {
+    return new RecorderError(
+      'IN_APP_BROWSER',
+      `偵測到您正在使用 ${inAppBrowser} 內建瀏覽器，可能限制麥克風錄音功能。請改用 Chrome 或 Safari 開啟本頁。`
     );
   }
 
@@ -240,6 +361,24 @@ export class SightSingingRecorder {
     // 若先前有殘留資源先徹底釋放
     this.releaseResources();
 
+    // 1. 優先偵測 LINE / Instagram 等 App 內建 WebView，提前給予清楚的外部瀏覽器切換指引
+    const inAppBrowser = detectInAppBrowser();
+    if (inAppBrowser) {
+      throw new RecorderError(
+        'IN_APP_BROWSER',
+        `偵測到您正在使用 ${inAppBrowser} 內建瀏覽器，內建瀏覽器通常無法穩定開啟麥克風與進行音高分析。請點選選單「以預設瀏覽器開啟」，改用 Chrome 或 Safari 使用本服務。`
+      );
+    }
+
+    // 2. 檢查是否位於 HTTPS 或 localhost 安全連線環境
+    if (!isSecureMicrophoneContext()) {
+      throw new RecorderError(
+        'INSECURE_CONTEXT',
+        '非 HTTPS 環境不支援瀏覽器麥克風錄音。請改用 HTTPS 安全網址開啟本站（本機測試請使用 localhost）。'
+      );
+    }
+
+    // 3. 檢查瀏覽器是否實作 MediaDevices.getUserMedia
     if (
       typeof navigator === 'undefined' ||
       !navigator.mediaDevices ||
@@ -247,7 +386,7 @@ export class SightSingingRecorder {
     ) {
       throw new RecorderError(
         'NOT_SUPPORTED',
-        '目前環境不支援瀏覽器麥克風錄音（需使用 HTTPS 或 localhost）。'
+        '目前瀏覽器不支援麥克風錄音功能，建議改用最新版 Chrome 或 Safari 開啟。'
       );
     }
 

@@ -89,6 +89,20 @@ export class RecordingPlaybackController {
     return buffer;
   }
 
+  /**
+   * 於使用者點擊事件同步堆疊內預先建立並喚醒獨立 AudioContext（相容 iOS Safari / Android Chrome Autoplay 限制）
+   */
+  public unlockSync(): void {
+    try {
+      const ctx = this.ensureAudioContext();
+      if (ctx.state === 'suspended') {
+        void ctx.resume().catch(() => undefined);
+      }
+    } catch {
+      // 靜默忽略不支援 Web Audio 的環境，交由 play() 回報友善錯誤
+    }
+  }
+
   public isPlaying(): boolean {
     return this.isPlayingState;
   }

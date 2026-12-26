@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="SightRead Studio 單色圖示">
+  <!-- 透明背景、構圖置中於 66% 安全區內的單色向量原檔（可直接作為 Android Adaptive / Monochrome Themed Icon） -->
+  <g fill="#0f172a">
+    <!-- 簡潔三線五線譜紋飾 -->
+    <rect x="116" y="180" width="280" height="12" rx="6" opacity="0.28" />
+    <rect x="116" y="246" width="280" height="12" rx="6" opacity="0.28" />
+    <rect x="116" y="312" width="280" height="12" rx="6" opacity="0.28" />
+
+    <!-- 雙八分連音符：上連音槓（微斜上揚） -->
+    <path d="M210 156 L346 130 C353 128.6 360 134 360 141.2 L360 176 C360 181.6 356 186.4 350.5 187.5 L214.5 213.5 C207.5 214.8 201 209.5 201 202.3 L201 167.5 C201 161.9 204.8 157.1 210 156 Z" />
+
+    <!-- 左符桿與右符桿 -->
+    <rect x="201" y="172" width="24" height="156" rx="12" />
+    <rect x="336" y="146" width="24" height="156" rx="12" />
+
+    <!-- 左符頭與右符頭（古典音樂微傾橢圓） -->
+    <ellipse cx="187" cy="330" rx="40" ry="30" transform="rotate(-22 187 330)" />
+    <ellipse cx="322" cy="304" rx="40" ry="30" transform="rotate(-22 322 304)" />
+  </g>
+</svg>

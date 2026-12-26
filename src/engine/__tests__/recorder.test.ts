@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   classifyMicrophoneError,
+  detectInAppBrowser,
+  isSecureMicrophoneContext,
   RAW_VOCAL_AUDIO_CONSTRAINTS,
   RecorderError,
   SightSingingRecorder,
@@ -200,6 +202,124 @@ describe('recorder 同步錄音模組', () => {
       })
     );
     expect(notFound.code).toBe('NO_MICROPHONE');
+  });
+
+  it('正確分類非 HTTPS 環境、LINE/Instagram 內建 WebView 與權限拒絕提示訊息', async () => {
+    // 1. 偵測 LINE / Instagram / Facebook 內建 WebView，且不誤判 Chrome / Safari
+    expect(
+      detectInAppBrowser(
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari Line/14.1.0'
+      )
+    ).toBe('LINE');
+    expect(
+      detectInAppBrowser(
+        'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Instagram 320.0.0.0 Mobile Safari/537.36'
+      )
+    ).toBe('Instagram');
+    expect(
+      detectInAppBrowser(
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36'
+      )
+    ).toBeNull();
+
+    // 2. 非 HTTPS 檢查（排除 localhost 與 127.0.0.1）
+    expect(
+      isSecureMicrophoneContext({
+        isSecureContext: false,
+        protocol: 'http:',
+        hostname: '192.168.1.50',
+      })
+    ).toBe(false);
+    expect(
+      isSecureMicrophoneContext({
+        protocol: 'http:',
+        hostname: '192.168.1.50',
+      })
+    ).toBe(false);
+    expect(
+      isSecureMicrophoneContext({
+        protocol: 'https:',
+        hostname: 'sightread.example.com',
+      })
+    ).toBe(true);
+    expect(
+      isSecureMicrophoneContext({
+        protocol: 'http:',
+        hostname: 'localhost',
+      })
+    ).toBe(true);
+
+    // 3. classifyMicrophoneError 精確區分非 HTTPS、內建 WebView 與權限拒絕指引
+    const insecureErr = classifyMicrophoneError(new Error('denied'), {
+      secureEnv: { isSecureContext: false, protocol: 'http:', hostname: '192.168.1.10' },
+    });
+    expect(insecureErr.code).toBe('INSECURE_CONTEXT');
+    expect(insecureErr.message).toContain('HTTPS');
+
+    const lineErr = classifyMicrophoneError(
+      Object.assign(new Error('denied'), { name: 'NotAllowedError' }),
+      {
+        userAgent: 'Mozilla/5.0 Mobile Line/14.2.0',
+        secureEnv: { isSecureContext: true },
+      }
+    );
+    expect(lineErr.code).toBe('IN_APP_BROWSER');
+    expect(lineErr.message).toContain('LINE');
+    expect(lineErr.message).toContain('Chrome');
+    expect(lineErr.message).toContain('Safari');
+
+    const deniedErr = classifyMicrophoneError(
+      Object.assign(new Error('denied'), { name: 'NotAllowedError' }),
+      {
+        userAgent: 'Mozilla/5.0 Chrome/126.0.0.0 Mobile Safari/537.36',
+        secureEnv: { isSecureContext: true },
+      }
+    );
+    expect(deniedErr.code).toBe('PERMISSION_DENIED');
+    expect(deniedErr.message).toContain('網址列');
+
+    // 4. prepareAndStart 於 LINE WebView 或非 HTTPS 時即提前阻擋並回報友善錯誤
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent: 'Mozilla/5.0 (iPhone) Mobile Line/14.0.0',
+        mediaDevices: { getUserMedia: vi.fn() },
+      },
+      configurable: true,
+      writable: true,
+    });
+    const recorder = new SightSingingRecorder();
+    await expect(recorder.prepareAndStart(null)).rejects.toMatchObject({
+      code: 'IN_APP_BROWSER',
+    });
+
+    const originalWindow = (globalThis as { window?: unknown }).window;
+    Object.defineProperty(globalThis, 'navigator', {
+      value: {
+        userAgent: 'Mozilla/5.0 Chrome/126.0.0.0',
+        mediaDevices: { getUserMedia: vi.fn() },
+      },
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(globalThis, 'window', {
+      value: {
+        isSecureContext: false,
+        location: { protocol: 'http:', hostname: '192.168.1.50' },
+      },
+      configurable: true,
+      writable: true,
+    });
+    try {
+      await expect(recorder.prepareAndStart(null)).rejects.toMatchObject({
+        code: 'INSECURE_CONTEXT',
+      });
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        value: originalWindow,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 
   it('當傳入非原生 AudioContext（如 Tone.js 15 standardized-audio-context 封裝）時，自動建立獨立原生 AudioContext 並精準對齊時鐘偏移', async () => {

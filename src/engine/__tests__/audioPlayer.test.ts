@@ -15,6 +15,13 @@ const mockState = {
   stopCalls: [] as Array<{ arg: unknown; stateBeforeStop: string }>,
   startCalls: [] as Array<{ time: number; offset: unknown }>,
   metronomeTriggers: [] as Array<{ note: string; time: number; velocity: number }>,
+  samplerInstances: [] as Array<{
+    baseUrl: string;
+    urls: Record<string, string>;
+    triggerCalls: number;
+    disposed: boolean;
+    triggerLoad: () => void;
+  }>,
   standaloneClockInstances: [] as Array<{
     callback: (time: number) => void;
     frequency: { value: number };
@@ -135,11 +142,49 @@ vi.mock('tone', () => {
     }
   }
 
+  class MockSampler {
+    public readonly baseUrl: string;
+    public readonly urls: Record<string, string>;
+    public triggerCalls = 0;
+    public disposed = false;
+    private onload?: () => void;
+
+    constructor(opts?: {
+      baseUrl?: string;
+      urls?: Record<string, string>;
+      onload?: () => void;
+    }) {
+      this.baseUrl = opts?.baseUrl ?? '';
+      this.urls = opts?.urls ?? {};
+      this.onload = opts?.onload;
+      mockState.samplerInstances.push(this);
+    }
+
+    public triggerLoad = () => {
+      this.onload?.();
+    };
+
+    connect() {
+      return this;
+    }
+
+    releaseAll() {}
+
+    dispose() {
+      this.disposed = true;
+    }
+
+    triggerAttackRelease() {
+      this.triggerCalls += 1;
+    }
+  }
+
   return {
     Gain: MockGain,
     Filter: MockFilter,
     Synth: MockSynth,
     PolySynth: MockPolySynth,
+    Sampler: MockSampler,
     Clock: MockClock,
     start: vi.fn(async () => {}),
     getContext: () => ({ state: 'running', resume: vi.fn(async () => {}) }),
@@ -161,6 +206,7 @@ describe('ScoreAudioPlayer 預備拍與重啟時序防護', () => {
     mockState.stopCalls = [];
     mockState.startCalls = [];
     mockState.metronomeTriggers = [];
+    mockState.samplerInstances = [];
     mockState.standaloneClockInstances = [];
   });
 
@@ -708,5 +754,69 @@ describe('ScoreAudioPlayer 預備拍與重啟時序防護', () => {
     expect(player.getStatus()).toBe('ended');
     // 不可因 loopEnabled 觸發第二次 start()
     expect(mockState.startCalls.length).toBe(1);
+  });
+
+  it('設定 NEXT_PUBLIC_SOUNDFONT_BASE_URL 時按樂器按需載入 Sampler，未設定時維持預設合成器零請求', async () => {
+    const prevEnv = process.env.NEXT_PUBLIC_SOUNDFONT_BASE_URL;
+    try {
+      // 1. 未設定時不建立任何外部 Sampler
+      delete process.env.NEXT_PUBLIC_SOUNDFONT_BASE_URL;
+      const pianoScore = generateScore({
+        instrument: 'piano',
+        level: 1,
+        timeSignature: '4/4',
+        keySignature: 'C',
+        mode: 'major',
+        measureCount: 4,
+        seed: 7001,
+      });
+      const playerA = new ScoreAudioPlayer();
+      playerA.loadScore(pianoScore);
+      await playerA.play();
+      expect(mockState.samplerInstances.length).toBe(0);
+      playerA.dispose();
+
+      // 2. 設定 R2 公開網址時，僅按需載入當前樂器（piano），切換至 violin 時才載入 violin
+      process.env.NEXT_PUBLIC_SOUNDFONT_BASE_URL =
+        'https://assets.example.com/soundfonts/';
+      const playerB = new ScoreAudioPlayer();
+      playerB.loadScore(pianoScore);
+      await playerB.play();
+      expect(mockState.samplerInstances.length).toBe(1);
+      expect(mockState.samplerInstances[0].baseUrl).toBe(
+        'https://assets.example.com/soundfonts/piano/'
+      );
+
+      // 重複播放同樂器不重複建立 Sampler
+      await playerB.replay();
+      expect(mockState.samplerInstances.length).toBe(1);
+
+      // 切換至小提琴才按需載入 violin Sampler
+      const violinScore = generateScore({
+        instrument: 'violin',
+        level: 1,
+        timeSignature: '4/4',
+        keySignature: 'C',
+        mode: 'major',
+        measureCount: 4,
+        seed: 7002,
+      });
+      playerB.loadScore(violinScore);
+      await playerB.play();
+      expect(mockState.samplerInstances.length).toBe(2);
+      expect(mockState.samplerInstances[1].baseUrl).toBe(
+        'https://assets.example.com/soundfonts/violin/'
+      );
+
+      playerB.dispose();
+      expect(mockState.samplerInstances[0].disposed).toBe(true);
+      expect(mockState.samplerInstances[1].disposed).toBe(true);
+    } finally {
+      if (prevEnv === undefined) {
+        delete process.env.NEXT_PUBLIC_SOUNDFONT_BASE_URL;
+      } else {
+        process.env.NEXT_PUBLIC_SOUNDFONT_BASE_URL = prevEnv;
+      }
+    }
   });
 });

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="SightRead Studio 圖示">
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#4f46e5" />
+  <g fill="#ffffff">
+    <rect x="108" y="180" width="296" height="12" rx="6" opacity="0.32" />
+    <rect x="108" y="246" width="296" height="12" rx="6" opacity="0.32" />
+    <rect x="108" y="312" width="296" height="12" rx="6" opacity="0.32" />
+    <path d="M210 156 L346 130 C353 128.6 360 134 360 141.2 L360 176 C360 181.6 356 186.4 350.5 187.5 L214.5 213.5 C207.5 214.8 201 209.5 201 202.3 L201 167.5 C201 161.9 204.8 157.1 210 156 Z" />
+    <rect x="201" y="172" width="24" height="156" rx="12" />
+    <rect x="336" y="146" width="24" height="156" rx="12" />
+    <ellipse cx="187" cy="330" rx="40" ry="30" transform="rotate(-22 187 330)" />
+    <ellipse cx="322" cy="304" rx="40" ry="30" transform="rotate(-22 322 304)" />
+  </g>
+</svg>

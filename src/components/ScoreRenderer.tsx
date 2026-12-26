@@ -13,6 +13,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { X } from 'lucide-react';
 import {
   Accidental,
   Barline,
@@ -28,7 +29,6 @@ import {
   Voice,
 } from 'vexflow';
 import {
-  UNITS_PER_QUARTER,
   type ClefType,
   type CursorMode,
   type DurationCode,
@@ -40,6 +40,11 @@ import {
   type VocalPartId,
   type VoiceId,
 } from '@/engine/types';
+import {
+  BASE_SCORE_WIDTH,
+  clampSingleLineMeasureWidths,
+  resolveResponsiveMultilineLayout,
+} from '@/engine/mobileLayout';
 import {
   formatAccidentalGlyph,
   formatBeatGrouping,
@@ -132,6 +137,8 @@ interface NoteTooltipState {
   noteId: string;
   xPx: number;
   yPx: number;
+  noteBottomYPx: number;
+  pinned: boolean;
   summary: NoteDiagnosticSummary;
 }
 
@@ -154,36 +161,9 @@ interface MeasureCursorLayout {
   eventAnchors: Array<{ unitInMeasure: number; x: number }>;
 }
 
-/** 100% 標準縮放下的基準樂譜邏輯寬度（4/4 等一般拍號為 920px，5/4、9/8、6/4、12/8 等長拍號適度放寬以容納 4 小節一行且不擁擠） */
-const BASE_SCORE_WIDTH = 920;
-
-function resolveBaseScoreWidth(unitsPerMeasure: number): number {
-  if (unitsPerMeasure > 72) return 1060;
-  if (unitsPerMeasure > 60) return 1140;
-  if (unitsPerMeasure > 48) return 1060;
-  return BASE_SCORE_WIDTH;
-}
-
-/** 依邏輯畫布寬度與單一小節長度決定每行最多顯示的小節數（5/4、9/8 等於正常比例下維持 4 小節一行） */
-function resolveMeasuresPerRow(
-  logicalWidth: number,
-  unitsPerMeasure: number
-): number {
-  if (unitsPerMeasure > 72) {
-    return logicalWidth >= 760 ? 2 : 1;
-  }
-  if (unitsPerMeasure > 60) {
-    if (logicalWidth >= 980) return 4;
-    if (logicalWidth >= 720) return 3;
-    if (logicalWidth >= 460) return 2;
-    return 1;
-  }
-  if (logicalWidth >= 800) return 4;
-  if (logicalWidth >= 620) return 3;
-  if (logicalWidth >= 420) return 2;
-  return 1;
-}
-
+/**
+ * 將系統 DurationCode 轉換為 VexFlow 時值與附點設定
+ */
 function toVexDuration(
   duration: DurationCode,
   isRest: boolean
@@ -360,15 +340,19 @@ function interpolateXInMeasure(
 
 /**
  * 計算單行模式（layoutMode="singleline"）各小節之實際寬度陣列：
- * 依拍號基底寬度與每小節實際音符事件密度分配合理寬度，並對第 0 小節加上譜號／調號／拍號補償。
+ * 依拍號基底寬度與每小節實際音符事件密度分配合理寬度，並對第 0 小節加上譜號／調號／拍號補償；
+ * 同時針對 16 小節長曲目套用安全總寬度上限，避免超出行動瀏覽器 Canvas 像素與記憶體限制。
  */
-function computeSingleLineMeasureWidths(score: GeneratedScore): number[] {
+function computeSingleLineMeasureWidths(
+  score: GeneratedScore,
+  marginX: number
+): number[] {
   const keyAccidentalCount = Math.abs(KEY_SIGNATURES[score.resolvedKey].fifths);
   const keySigExtra = keyAccidentalCount >= 4 ? (keyAccidentalCount - 2) * 11 : 0;
   const firstMeasureExtra = 92 + keySigExtra;
   const baseWidth = Math.max(200, Math.round(score.unitsPerMeasure * 4.4));
 
-  return score.measures.map((measure, idx) => {
+  const rawWidths = score.measures.map((measure, idx) => {
     const maxEvents = measure.voices.reduce(
       (maxCount, v) => Math.max(maxCount, v.events.length),
       1
@@ -377,6 +361,8 @@ function computeSingleLineMeasureWidths(score: GeneratedScore): number[] {
     const endBarExtra = idx === score.measures.length - 1 ? 14 : 0;
     return baseWidth + densityExtra + (idx === 0 ? firstMeasureExtra : 0) + endBarExtra;
   });
+
+  return clampSingleLineMeasureWidths(rawWidths, marginX);
 }
 
 export function ScoreRenderer({
@@ -436,47 +422,79 @@ export function ScoreRenderer({
     height: 280,
   });
 
-  // 監聽全寬畫布容器尺寸變化（不再受 panel 邊框束縛）
+  const isSingleLine = layoutMode === 'singleline';
+
+  // 監聽全寬畫布容器尺寸變化（僅 multiline 模式啟用，搭配 150ms 防抖處理旋轉螢幕避免無限重繪）
   useEffect(() => {
+    if (isSingleLine) return;
     const el = wrapperRef.current;
     if (!el) return;
 
-    const updateWidth = () => {
-      const nextWidth = Math.max(320, Math.floor(el.clientWidth - 16));
-      setAvailableWidth((prev) => (Math.abs(prev - nextWidth) > 4 ? nextWidth : prev));
+    let debounceTimer: number | null = null;
+
+    const commitWidth = () => {
+      const nextWidth = Math.max(300, Math.floor(el.clientWidth - 16));
+      setAvailableWidth((prev) => (Math.abs(prev - nextWidth) > 8 ? nextWidth : prev));
     };
 
-    updateWidth();
-    const observer = new ResizeObserver(updateWidth);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
+    const scheduleWidthUpdate = () => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      debounceTimer = window.setTimeout(() => {
+        debounceTimer = null;
+        commitWidth();
+      }, 150);
+    };
 
-  const isSingleLine = layoutMode === 'singleline';
+    // 初次掛載立即套用實際容器寬度，避免延遲閃爍
+    commitWidth();
 
-  // 計算無水平捲軸縮放幾何（單行模式則維持 scale = 1、全部小節排於同一水平行供外部捲動容器對齊）
-  const scaleFactor = isSingleLine ? 1 : Math.max(0.5, Math.min(2.0, zoom / 100));
-  const singleLineMeasureWidths = useMemo(
-    () => (isSingleLine ? computeSingleLineMeasureWidths(score) : null),
-    [isSingleLine, score]
-  );
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(scheduleWidthUpdate);
+      observer.observe(el);
+    }
+    window.addEventListener('orientationchange', scheduleWidthUpdate);
+
+    return () => {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+      }
+      observer?.disconnect();
+      window.removeEventListener('orientationchange', scheduleWidthUpdate);
+    };
+  }, [isSingleLine]);
+
+  // 計算無水平捲軸響應式幾何（單行模式維持 scale = 1、全部小節排於同一水平行供外部捲動容器對齊）
   const singleLineMarginX = score.isSatb ? 34 : score.isGrandStaff ? 24 : 14;
+  const singleLineMeasureWidths = useMemo(
+    () => (isSingleLine ? computeSingleLineMeasureWidths(score, singleLineMarginX) : null),
+    [isSingleLine, score, singleLineMarginX]
+  );
   const singleLineTotalWidth = useMemo(() => {
     if (!singleLineMeasureWidths) return BASE_SCORE_WIDTH;
     const sum = singleLineMeasureWidths.reduce((acc, w) => acc + w, 0);
     return sum + singleLineMarginX * 2;
   }, [singleLineMeasureWidths, singleLineMarginX]);
 
-  const baseScoreWidth = resolveBaseScoreWidth(score.unitsPerMeasure);
-  const exceedsViewport = !isSingleLine && baseScoreWidth * scaleFactor > availableWidth;
+  const multilineLayout = useMemo(
+    () =>
+      resolveResponsiveMultilineLayout(
+        availableWidth,
+        zoom,
+        score.unitsPerMeasure
+      ),
+    [availableWidth, zoom, score.unitsPerMeasure]
+  );
+
+  const scaleFactor = isSingleLine ? 1 : multilineLayout.scaleFactor;
   const logicalWidth = isSingleLine
     ? singleLineTotalWidth
-    : exceedsViewport
-      ? Math.max(260, Math.floor(availableWidth / scaleFactor))
-      : baseScoreWidth;
+    : multilineLayout.logicalWidth;
   const measuresPerRow = isSingleLine
     ? Math.max(1, score.measures.length)
-    : resolveMeasuresPerRow(logicalWidth, score.unitsPerMeasure);
+    : multilineLayout.measuresPerRow;
 
   const noteAssessmentMap = useMemo(() => {
     const map = new Map<string, NoteAssessment>();
@@ -1770,7 +1788,42 @@ export function ScoreRenderer({
     measuresPerRow,
   ]);
 
-  const resolveTooltipForElement = (noteGroup: Element): NoteTooltipState | null => {
+  // 釘選中的觸控單音診斷浮層／底部資訊條：點擊任意空白處或按 Escape 關閉
+  const isTooltipPinned = noteTooltip?.pinned ?? false;
+  useEffect(() => {
+    if (!isTooltipPinned) return;
+
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (!target) return;
+      if (
+        target.closest('[data-event-id]') ||
+        target.closest('[data-testid="score-note-diagnostic-tooltip"]') ||
+        target.closest('[data-testid="score-note-diagnostic-sheet"]')
+      ) {
+        return;
+      }
+      setNoteTooltip(null);
+    };
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setNoteTooltip(null);
+      }
+    };
+
+    document.addEventListener('pointerdown', handleOutsidePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handleOutsidePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isTooltipPinned]);
+
+  const resolveTooltipForElement = (
+    noteGroup: Element,
+    pinned: boolean
+  ): NoteTooltipState | null => {
     if (!assessmentResult || noteAssessmentMap.size === 0) return null;
     const eventId = noteGroup.getAttribute('data-event-id');
     if (!eventId) return null;
@@ -1795,26 +1848,35 @@ export function ScoreRenderer({
       noteId: eventId,
       xPx: noteRect.left - hostRect.left + noteRect.width / 2,
       yPx: Math.max(8, noteRect.top - hostRect.top - 8),
+      noteBottomYPx: noteRect.bottom - hostRect.top + 8,
+      pinned,
       summary: formatNoteAssessmentTooltip(assessment, pitchLabel),
     };
   };
 
-  // 滑鼠懸停已評分音符時顯示單音診斷 Tooltip
-  const handleSvgMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!assessmentResult) return;
+  // 滑鼠懸停已評分音符時顯示單音診斷 Tooltip（僅限實體滑鼠，避免干擾觸控點擊與釘選）
+  const handleSvgPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse' || !assessmentResult) return;
     const target = e.target as Element | null;
     const noteGroup = target?.closest('[data-event-id]');
     if (!noteGroup) {
-      if (noteTooltip) setNoteTooltip(null);
+      if (noteTooltip && !noteTooltip.pinned) setNoteTooltip(null);
       return;
     }
     const eventId = noteGroup.getAttribute('data-event-id');
     if (eventId && noteTooltip?.noteId === eventId) return;
-    const next = resolveTooltipForElement(noteGroup);
-    setNoteTooltip(next);
+    const next = resolveTooltipForElement(noteGroup, false);
+    if (next) {
+      setNoteTooltip(next);
+    }
   };
 
-  // 事件委派：點擊任意非休止音符即時試聽該音符（或和弦）音高；評分模式下同時顯示單音診斷 Tooltip
+  const handleSvgPointerLeave = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse') return;
+    setNoteTooltip((prev) => (prev?.pinned ? prev : null));
+  };
+
+  // 事件委派：點擊任意非休止音符即時試聽音高；評分模式下點擊釘選單音診斷浮層／底部條，點擊空白處關閉
   const handleSvgClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as Element | null;
     const noteGroup = target?.closest('[data-event-id]');
@@ -1824,7 +1886,7 @@ export function ScoreRenderer({
     }
 
     if (assessmentResult) {
-      const nextTooltip = resolveTooltipForElement(noteGroup);
+      const nextTooltip = resolveTooltipForElement(noteGroup, true);
       setNoteTooltip(nextTooltip);
     }
 
@@ -1906,30 +1968,83 @@ export function ScoreRenderer({
         <div
           ref={svgContainerRef}
           onClick={handleSvgClick}
-          onMouseMove={handleSvgMouseMove}
-          onMouseLeave={() => setNoteTooltip(null)}
+          onPointerMove={handleSvgPointerMove}
+          onPointerLeave={handleSvgPointerLeave}
           className="score-svg-host select-none"
           aria-label="五線譜視奏樂譜（點擊音符可試聽音高）"
         />
 
-        {/* 單音評分診斷浮動 Tooltip（滑鼠移過或點擊已評分音符時顯示） */}
+        {/* 桌機／平板浮動單音診斷 Tooltip（懸停或點擊顯示；貼近頂部自動改顯示於音符下方） */}
         {noteTooltip && (
           <div
             role="tooltip"
             data-testid="score-note-diagnostic-tooltip"
-            className="pointer-events-none absolute z-30 -translate-x-1/2 -translate-y-full rounded-xl border border-slate-200 bg-slate-900/95 px-3 py-1.5 text-xs text-white shadow-lg backdrop-blur-xs"
+            className={`absolute z-30 hidden -translate-x-1/2 rounded-xl border border-slate-700/80 bg-slate-900/95 px-3 py-1.5 text-xs text-white shadow-lg backdrop-blur-xs sm:block ${
+              noteTooltip.pinned ? 'pointer-events-auto' : 'pointer-events-none'
+            } ${noteTooltip.yPx < 44 ? 'translate-y-0' : '-translate-y-full'}`}
             style={{
-              left: Math.max(120, Math.min(scaledWidth - 120, noteTooltip.xPx)),
-              top: noteTooltip.yPx,
-              maxWidth: 320,
-              whiteSpace: 'nowrap',
+              left: Math.max(
+                130,
+                Math.min(Math.max(130, scaledWidth - 130), noteTooltip.xPx)
+              ),
+              top: noteTooltip.yPx < 44 ? noteTooltip.noteBottomYPx : noteTooltip.yPx,
+              maxWidth: Math.min(340, Math.max(220, scaledWidth - 16)),
             }}
           >
-            <div className="flex items-center gap-1.5 font-semibold">
+            <div className="flex items-center gap-2 font-semibold">
               <span
                 className={`h-2 w-2 shrink-0 rounded-full ${TOOLTIP_DOT_CLASSES[noteTooltip.summary.verdict]}`}
               />
-              <span>{noteTooltip.summary.headline}</span>
+              <span className="leading-snug">{noteTooltip.summary.headline}</span>
+              {noteTooltip.pinned && (
+                <button
+                  type="button"
+                  aria-label="關閉單音診斷"
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    setNoteTooltip(null);
+                  }}
+                  className="ml-0.5 rounded-md p-0.5 text-slate-300 transition-colors hover:bg-slate-800 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* 行動端觸控友善底部單音診斷資訊條（不依賴 Hover、絕不被捲動容器或手指遮擋，點空白處或 ✕ 關閉） */}
+        {noteTooltip && (
+          <div
+            role="status"
+            data-testid="score-note-diagnostic-sheet"
+            className="fixed inset-x-3 bottom-3 z-50 mb-[env(safe-area-inset-bottom)] rounded-2xl border border-slate-700/90 bg-slate-900/95 px-4 py-3 text-white shadow-xl backdrop-blur-md sm:hidden"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <span
+                  className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${TOOLTIP_DOT_CLASSES[noteTooltip.summary.verdict]}`}
+                />
+                <div className="min-w-0">
+                  <div className="text-xs font-bold leading-snug text-white">
+                    {noteTooltip.summary.headline}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-300">
+                    點擊空白處或關閉鈕即可收合
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="關閉單音診斷"
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  setNoteTooltip(null);
+                }}
+                className="shrink-0 rounded-lg bg-slate-800 p-1.5 text-slate-200 transition-colors active:bg-slate-700"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
           </div>
         )}

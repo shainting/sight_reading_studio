@@ -25,6 +25,7 @@ import {
   TIME_SIGNATURES,
   type TunerHintPlan,
 } from './musicTheory';
+import { resolveInstrumentSampleConfig } from './soundfontConfig';
 
 export type PlaybackStatus = 'idle' | 'count-in' | 'playing' | 'paused' | 'ended';
 
@@ -126,6 +127,11 @@ export class ScoreAudioPlayer {
   private synth: Tone.PolySynth<Tone.Synth> | null = null;
   private filter: Tone.Filter | null = null;
   private masterGain: Tone.Gain | null = null;
+  /** 按樂器按需載入（Lazy Load）之外部 Soundfont Sampler 快取（僅在設定 NEXT_PUBLIC_SOUNDFONT_BASE_URL 時啟用） */
+  private lazySamplers = new Map<
+    InstrumentId,
+    { sampler: Tone.Sampler; loaded: boolean; failed: boolean }
+  >();
   private metronomeSynth: Tone.PolySynth<Tone.Synth> | null = null;
   /** 獨立給起音／點擊音符試聽音源（清澈鋼琴參考音色，不干擾主播放 Transport） */
   private previewSynth: Tone.PolySynth<Tone.Synth> | null = null;
@@ -362,14 +368,103 @@ export class ScoreAudioPlayer {
   }
 
   /**
+   * 同步呼叫 Tone.start() 解鎖行動瀏覽器 AudioContext（必須於按鈕點擊事件之同步堆疊內呼叫）
+   */
+  public unlockAudioSync(): Promise<void> {
+    try {
+      const startPromise = Tone.start();
+      const ctx = Tone.getContext();
+      if (ctx.state !== 'running') {
+        return Promise.all([
+          startPromise,
+          ctx.resume().catch(() => undefined),
+        ]).then(() => undefined);
+      }
+      return startPromise;
+    } catch {
+      return Promise.resolve();
+    }
+  }
+
+  /**
    * 確保 Web Audio Context 已解鎖（解決瀏覽器 Autoplay 限制）
    */
   public async ensureAudioUnlocked(): Promise<void> {
-    await Tone.start();
+    await this.unlockAudioSync();
     const ctx = Tone.getContext();
     if (ctx.state !== 'running') {
       await ctx.resume();
     }
+  }
+
+  /**
+   * 按樂器按需載入外部取樣器（Lazy Load）：
+   * 僅於設定 NEXT_PUBLIC_SOUNDFONT_BASE_URL 時，針對當前使用樂器建立 Tone.Sampler 並背景載入；
+   * 載入完成前或載入失敗時一律無縫回退至內建 Tone.PolySynth，不中斷練習。
+   */
+  private ensureLazySamplerRequested(instrument: InstrumentId): void {
+    if (this.lazySamplers.has(instrument)) return;
+
+    const sampleConfig = resolveInstrumentSampleConfig(instrument);
+    if (!sampleConfig || !this.masterGain) return;
+
+    const SamplerCtor = (
+      Tone as unknown as { Sampler?: typeof Tone.Sampler }
+    ).Sampler;
+    if (typeof SamplerCtor !== 'function') return;
+
+    const entry: { sampler: Tone.Sampler; loaded: boolean; failed: boolean } = {
+      sampler: null as unknown as Tone.Sampler,
+      loaded: false,
+      failed: false,
+    };
+
+    try {
+      const sampler = new SamplerCtor({
+        urls: sampleConfig.urls,
+        baseUrl: sampleConfig.baseUrl,
+        release: sampleConfig.releaseSec,
+        volume: sampleConfig.volumeDb,
+        onload: () => {
+          entry.loaded = true;
+        },
+        onerror: () => {
+          entry.failed = true;
+          try {
+            sampler.dispose();
+          } catch {
+            // 忽略資源釋放例外
+          }
+        },
+      }).connect(this.masterGain);
+
+      entry.sampler = sampler;
+      this.lazySamplers.set(instrument, entry);
+    } catch {
+      entry.failed = true;
+    }
+  }
+
+  /** 取得已載入就緒之當前樂器外部 Sampler（若尚未載入或未設定則回傳 null，回退 PolySynth） */
+  private getReadyInstrumentSampler(instrument: InstrumentId | null): Tone.Sampler | null {
+    if (!instrument) return null;
+    const entry = this.lazySamplers.get(instrument);
+    if (!entry || !entry.loaded || entry.failed) return null;
+    return entry.sampler;
+  }
+
+  /** 統一釋放當前樂器合成器與已載入外部取樣器之殘留音 */
+  private releaseAllInstrumentVoices(): void {
+    this.synth?.releaseAll();
+    this.lazySamplers.forEach((entry) => {
+      if (entry.loaded && !entry.failed) {
+        try {
+          entry.sampler.releaseAll();
+        } catch {
+          // 忽略釋放例外
+        }
+      }
+    });
   }
 
   /**
@@ -396,6 +491,7 @@ export class ScoreAudioPlayer {
     }
 
     if (this.synth && this.currentInstrument === instrument) {
+      this.ensureLazySamplerRequested(instrument);
       return;
     }
 
@@ -463,6 +559,7 @@ export class ScoreAudioPlayer {
 
     this.synth.maxPolyphony = 24;
     this.currentInstrument = instrument;
+    this.ensureLazySamplerRequested(instrument);
   }
 
   /**
@@ -794,7 +891,14 @@ export class ScoreAudioPlayer {
                 score.config.timeSignature
               );
               try {
-                this.synth?.triggerAttackRelease(toneNotes, durSec, time, velocity);
+                const activeSampler = this.getReadyInstrumentSampler(
+                  score.config.instrument
+                );
+                if (activeSampler) {
+                  activeSampler.triggerAttackRelease(toneNotes, durSec, time, velocity);
+                } else {
+                  this.synth?.triggerAttackRelease(toneNotes, durSec, time, velocity);
+                }
               } catch {
                 // 忽略極端快速切題時的過期排程點
               }
@@ -874,7 +978,7 @@ export class ScoreAudioPlayer {
         }
         this.sessionId += 1;
         this.resetTransportAndDraw();
-        this.synth?.releaseAll();
+        this.releaseAllInstrumentVoices();
         this.metronomeSynth?.releaseAll();
         this.callbacks.onCountInBeat?.(null, totalCountInClicks);
         this.callbacks.onCursorUpdate?.(null);
@@ -891,7 +995,7 @@ export class ScoreAudioPlayer {
     if (!this.score) return;
     this.sessionId += 1;
     const nextSession = this.sessionId;
-    this.synth?.releaseAll();
+    this.releaseAllInstrumentVoices();
     this.metronomeSynth?.releaseAll();
     this.resetTransportAndDraw();
     const startTime = this.nextSafeAudioTime(0.06);
@@ -950,7 +1054,7 @@ export class ScoreAudioPlayer {
     if (this.status !== 'playing' && this.status !== 'count-in') return;
     this.pausedFromStatus = this.status;
     Tone.getTransport().pause(this.nextSafeAudioTime(0.01));
-    this.synth?.releaseAll();
+    this.releaseAllInstrumentVoices();
     this.updateStatus('paused');
   }
 
@@ -972,7 +1076,7 @@ export class ScoreAudioPlayer {
     this.stopStandaloneMetronome();
     this.sessionId += 1;
     this.resetTransportAndDraw();
-    this.synth?.releaseAll();
+    this.releaseAllInstrumentVoices();
     this.metronomeSynth?.releaseAll();
     this.callbacks.onCountInBeat?.(null, 4);
     this.callbacks.onCursorUpdate?.(null);
@@ -1010,7 +1114,7 @@ export class ScoreAudioPlayer {
   public setPitchSoundEnabled(enabled: boolean): void {
     this.pitchSoundEnabled = enabled;
     if (!enabled) {
-      this.synth?.releaseAll();
+      this.releaseAllInstrumentVoices();
     }
   }
 
@@ -1069,6 +1173,16 @@ export class ScoreAudioPlayer {
     this.stop();
     this.standaloneClock?.dispose();
     this.standaloneClock = null;
+    this.lazySamplers.forEach((entry) => {
+      if (!entry.failed) {
+        try {
+          entry.sampler.dispose();
+        } catch {
+          // 忽略釋放例外
+        }
+      }
+    });
+    this.lazySamplers.clear();
     this.synth?.dispose();
     this.filter?.dispose();
     this.metronomeSynth?.dispose();

@@ -24,6 +24,7 @@ import {
   VERDICT_ZH_LABELS,
   type MeasureBound,
 } from '@/engine/pianoRollAlignment';
+import { computeSafeCanvasBackingSize } from '@/engine/mobileLayout';
 import { midiToNoteName, type PitchFrame } from '@/engine/pitchDetection';
 import type { ExpectedNote } from '@/engine/scoreTimeline';
 
@@ -289,14 +290,17 @@ export function PitchPianoRoll({
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const dpr =
-      typeof window !== 'undefined' ? Math.max(1, window.devicePixelRatio || 1) : 1;
-    canvas.width = Math.round(canvasWidth * dpr);
-    canvas.height = Math.round(canvasHeight * dpr);
+    const rawDpr =
+      typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+    // 鎖定 devicePixelRatio 上限為 2，並保護 16 小節長曲目不超過行動瀏覽器 Canvas 單邊與總面積上限（防高解析度手機全白）
+    const { backingWidth, backingHeight, scaleX, scaleY } =
+      computeSafeCanvasBackingSize(canvasWidth, canvasHeight, rawDpr);
+    canvas.width = backingWidth;
+    canvas.height = backingHeight;
     canvas.style.width = `${canvasWidth}px`;
     canvas.style.height = `${canvasHeight}px`;
 
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
     ctx.clearRect(0, 0, canvasWidth, canvasHeight);
 
     const drawInternalYAxis = !embedded;
@@ -664,11 +668,11 @@ export function PitchPianoRoll({
     hoverInfo,
   ]);
 
-  const handlePointerMove = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const inspectAtClientX = (clientX: number) => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const rect = canvas.getBoundingClientRect();
-    const xPx = e.clientX - rect.left;
+    const xPx = clientX - rect.left;
     const plotLeft = embedded ? 0 : PIANO_ROLL_PADDING.left;
     const plotRightPad = embedded ? 0 : PIANO_ROLL_PADDING.right;
     const plotWidth = Math.max(100, canvasWidth - plotLeft - plotRightPad);
@@ -708,7 +712,18 @@ export function PitchPianoRoll({
     onHoverChange?.(nextHover);
   };
 
-  const handlePointerLeave = () => {
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    // 僅實體滑鼠懸停時即時更新，避免行動裝置手指左右捲動時觸發高頻 Canvas 重繪
+    if (e.pointerType !== 'mouse') return;
+    inspectAtClientX(e.clientX);
+  };
+
+  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    inspectAtClientX(e.clientX);
+  };
+
+  const handlePointerLeave = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (e.pointerType !== 'mouse') return;
     setHoverInfo(null);
     onHoverChange?.(null);
   };
@@ -724,9 +739,10 @@ export function PitchPianoRoll({
         <canvas
           ref={canvasRef}
           data-testid="pitch-piano-roll-canvas"
-          onMouseMove={handlePointerMove}
-          onMouseLeave={handlePointerLeave}
-          className="block cursor-crosshair"
+          onPointerMove={handlePointerMove}
+          onPointerLeave={handlePointerLeave}
+          onClick={handleCanvasClick}
+          className="block cursor-crosshair touch-pan-x select-none"
         />
       </div>
     );
@@ -805,9 +821,10 @@ export function PitchPianoRoll({
         <canvas
           ref={canvasRef}
           data-testid="pitch-piano-roll-canvas"
-          onMouseMove={handlePointerMove}
-          onMouseLeave={handlePointerLeave}
-          className="block w-full cursor-crosshair rounded-lg"
+          onPointerMove={handlePointerMove}
+          onPointerLeave={handlePointerLeave}
+          onClick={handleCanvasClick}
+          className="block w-full cursor-crosshair touch-pan-x rounded-lg select-none"
         />
       </div>
 
