@@ -6,7 +6,7 @@
 
 ## 1. 目前進度與已完成功能
 
-核心演算法引擎、VexFlow 4 五線譜渲染、Tone.js 音訊與節拍同步、五步驟設定精靈、RWD 練習工作台、**Sprint 1 視唱同步錄音管線＋Web Worker 離線音高萃取**、**Sprint 2 全域延遲校正＋五維度視唱評分引擎**、**Sprint 3 Auto-Assessment 自動視唱評分完整 UX 閉環**，以及 **Sprint 4 行動端實機打磨、PWA 基礎建設與雲端部署準備（Vercel + Cloudflare R2 相容架構）** 皆已實作完成，並通過 `npx tsc --noEmit`、**62 項 Vitest 單元／窮舉測試（11 測試檔，含 50,400 份樂譜壓力測試）**、所有新增／修改檔案 0 ESLint errors 與 `npm run build` 正式建置驗證（含 `/` 與 `/manifest.webmanifest` 靜態預渲染）。帳號登入與資料庫留待 **Sprint 5**。
+核心演算法引擎、VexFlow 4 五線譜渲染、Tone.js 音訊與節拍同步、五步驟設定精靈、RWD 練習工作台、**Sprint 1 視唱同步錄音管線＋Web Worker 離線音高萃取**、**Sprint 2 全域延遲校正＋五維度視唱評分引擎**、**Sprint 3 Auto-Assessment 自動視唱評分完整 UX 閉環**、**Sprint 4 行動端實機打磨、PWA 基礎建設與雲端部署準備**，以及 **Sprint 5 Supabase 選配式帳號驗證、雲端練習歷程與弱項診斷儀表板、常用設定組與基於 `seed` 之題目分享功能**皆已實作完成。付費牆與原生 Android（TWA）打包留待後續階段。
 
 ### 1.1 樂理與演算法出題引擎
 - **5 種樂器／人聲編制**：鋼琴大譜表（`piano`）、小提琴（`violin`）、大提琴（`cello`）、人聲單聲部視唱（`vocal_solo`，支援 S / A / T / B 音域，**男高音支援低音譜記號 `bass` 與高音譜記號 `treble_8vb` 切換**）、人聲四部視唱（`vocal_satb` 合唱縮譜，內建無聲部交叉檢查）。
@@ -54,7 +54,21 @@
 - **音色資源外部化、PWA 與部署設定**：
   - `src/engine/soundfontConfig.ts` 統一讀取 `NEXT_PUBLIC_SOUNDFONT_BASE_URL`（未設定回退內建 `Tone.PolySynth` 零請求）；設定後 `ScoreAudioPlayer` 按當前樂器按需載入（Lazy Load）`Tone.Sampler`，載入中或失敗無縫回退合成音色。
   - `next.config.ts` 新增長效 `Cache-Control: public, max-age=31536000, immutable`（`/icons/*`、`/soundfonts/*`、`.mp3/.ogg/.wav/.m4a/.flac`）、全站安全標頭，以及 `/sw.js` 強制 `no-cache, no-store, must-revalidate`。
-  - 建立 `src/app/manifest.ts`（`/manifest.webmanifest`）、`public/icons/` 全套圖示（含透明背景置中單色原檔 `icon-monochrome.svg`、`icon.svg`、`192/512` 標準與 `maskable` PNG、`apple-touch-icon.png`）、`src/app/layout.tsx` 獨立 `viewport` 與 PWA metadata、`src/components/ServiceWorkerRegistrar.tsx`、`public/sw.js`（僅快取 App Shell，嚴格跳過 Worker／音訊串流／API）、`.env.example` 與 `docs/DEPLOY.md`。
+  - 建立 `src/app/manifest.ts`（`/manifest.webmanifest`）、`public/icons/` 全套圖示（含透明背景置中單色原檔 `icon-monochrome.svg`、`icon.svg`、`192/512` 標準與 `maskable` PNG、`apple-touch-icon.png`）、`src/app/layout.tsx` 獨立 `viewport` 與 PWA metadata、`src/components/ServiceWorkerRegistrar.tsx`、`public/sw.js`（僅快取 App Shell，嚴格跳過 Worker／音訊串流／API／`/auth/*`／`/history`）、`.env.example` 與 `docs/DEPLOY.md`。
+
+### 1.8 Supabase 選配式帳號、雲端練習歷程、常用設定組與題目分享（Sprint 5）
+- **Guest-First Supabase 基礎設施與嚴格 RLS**：
+  - `supabase/migrations/001_init.sql` 定義 `practice_sessions`（僅存 `seed`、`exercise_config` JSONB 與評分摘要，單筆 < 1 KB，絕不存錄音或樂譜圖片）與 `saved_presets`，兩張表強制啟用 Row Level Security (`auth.uid() = user_id`)。
+  - `src/lib/supabase/{config,client,server,middleware,practiceRepo}.ts` 與 Next.js 16 `src/proxy.ts`（取代舊版 `middleware.ts`）：環境變數未設定時安全回傳 `null`／直接放行，訪客可 100% 正常使用全部功能。
+- **輕量帳號認證流程（`AuthProvider` / `AuthModal` / `AccountMenu` / `/auth/callback`）**：
+  - 支援 **Google OAuth** 與 **Email Magic Link**；`/auth/callback/route.ts` 處理 PKCE `exchangeCodeForSession` 並以站內路徑白名單防護 Open Redirect 導回原頁面。
+- **基於 `seed` 之題目分享功能（`src/engine/shareCodec.ts`）**：
+  - 純函式 URL Query 編解碼器（嚴格白名單驗證與非法參數安全降級）；工具列與評分結果頁提供「分享這題」（行動端優先 `navigator.share`、桌機端複製網址並顯示 Toast）；首頁透過 `<Suspense>` 還原設定與樂譜並顯示「已載入分享題目（附『開始新題目』按鈕）」輕量橫幅。
+- **防重複自動存檔與常用設定組**：
+  - `PracticeStudio.tsx` 於每次完成新錄音分析時核發唯一 UUID `attemptId` 作為 `practice_sessions.id`，結果頁切換 `Lenient / Moderate / Strict`、`octaveTolerance` 或微調延遲時重用同一 `id` 執行 Debounced `UPSERT`（即 `UPDATE`），絕不產生重複假紀錄。
+  - `SavedPresetsBar.tsx` 內嵌於設定精靈，已登入使用者可將偏好命名儲存、一鍵套用與刪除。
+- **練習歷程與個人弱項診斷儀表板（`src/engine/statsCalculator.ts` + `/history`）**：
+  - 依使用者本地日曆日期計算 `currentStreak` / `bestStreak`（避免 UTC 跨日誤判），提供總題數、平均分、純 SVG 近期分數趨勢折線圖、帶正負號音準（偏高／偏低）與起音（搶拍／拖拍）及五維度弱項診斷，每筆紀錄皆支援「重練同一題」。
 
 ---
 
@@ -81,8 +95,9 @@
 | | `src/engine/recorder.ts` (700 行) | `SightSingingRecorder`、`sliceCapturedPcmChunks`、`detectInAppBrowser`、`isSecureMicrophoneContext`、`classifyMicrophoneError`、`RAW_VOCAL_AUDIO_CONSTRAINTS`：原生 `AudioContext` 麥克風擷取、雙時鐘偏移量測、即時 RMS、基準時間戳裁切與行動端錯誤分類。 |
 | | `src/engine/recordingPlayback.ts` (271 行) | `RecordingPlaybackController`：獨立原生 `AudioContext` 錄音回放管線（含 `unlockSync()`）、套用 `-estimatedLatencySec` 對齊、「僅人聲／人聲＋標準音高對照」、60fps `getCurrentPlayheadSec()` 與 `clearBuffer()` / `dispose()`。 |
 | | `src/engine/pitchDetection.ts` (229 行) | 純函式離線音高偵測核心：`analyzePitchFrames`、`applyMedianPitchFilter`、`hzToMidi`、`midiToNoteName`、`selectPitchWindowSize`。 |
-| **視唱評分引擎** | `src/engine/latencyAlignment.ts` (342 行) | 純函式延遲校正與抗毛刺工具：`estimateGlobalLatency`、`filterShortVoicedGlitches`、`computeSignedPitchErrorCents`、`estimateHopSec`。 |
-| | `src/engine/assessmentEngine.ts` (309 行) | 純函式五維度評分核心：`assessPerformance`（抗毛刺、全域延遲對齊、穩定段中位數、獨立／連唱起音偵測、優先序判定與計分彙總）。 |
+| **視唱評分、分享與統計引擎** | `src/engine/latencyAlignment.ts`、`assessmentEngine.ts`、`shareCodec.ts`、`statsCalculator.ts` | 純函式延遲校正、五維度評分、基於 `seed` 之安全 URL 編解碼與 `ExerciseConfigSnapshot`、以及本地時區連續練習天數與弱項診斷引擎（零 DOM／React 依賴）。 |
+| **Supabase 與驗證基礎設施** | `supabase/migrations/001_init.sql`、`src/proxy.ts`、`src/lib/supabase/{config,client,server,middleware,practiceRepo}.ts`、`src/app/auth/callback/route.ts` | PostgreSQL Schema 與強制 RLS、Next.js 16 Proxy Session 刷新、Guest-First 瀏覽器／伺服器端 Client、PKCE Auth Callback 與練習紀錄／常用設定組 Repository。 |
+| **認證與歷程 UI** | `src/components/{AuthProvider,AuthModal,AccountMenu,SavedPresetsBar,HistoryDashboard}.tsx`、`src/app/history/page.tsx` | 全站選配式認證 Context、Google OAuth + Magic Link 登入彈窗、頂部帳號選單、精靈常用設定組列與 `/history` 純 SVG 折線圖＋弱項診斷儀表板。 |
 | **背景執行緒與 Hooks** | `src/workers/pitchWorker.ts` (71 行) | Web Worker 封裝：接收 `{ type: 'analyze', jobId, pcm, sampleRate, options }`，回報 `progress` / `result` / `error`。 |
 | | `src/hooks/useWakeLock.ts` (187 行) | Screen Wake Lock Hook 與可獨立測試之 `ScreenWakeLockController`（含 `visibilitychange` 自動重鎖、競態釋放與靜默降級）。 |
 | **狀態管理** | `src/store/usePracticeStore.ts` (617 行) | Zustand 全域 Store：精靈步驟、多選拍號／調號抽題池與 Seed 解析、BPM 持久化（`DEFAULT_BPM = 60`、`40..300`）、播放與顯示設定。 |
@@ -179,10 +194,10 @@
 
 ## 4. 已知問題與技術債
 
-1. **尚未實作帳號登入、個人紀錄與後端資料庫（留待 Sprint 5）**：
-   - 目前系統為純前端無狀態應用，練習成績、錄音與設定尚未串接身分驗證與雲端資料庫（如 Supabase / Auth / DB）。
-2. **評分偏好與裝置硬體延遲尚未跨次持久化**：
-   - `assessmentStrictness`、`octaveTolerance`、`muteMetronomeDuringRecord`、`muteGuidePitchDuringRecord` 與自動偵測出的裝置硬體延遲基準目前皆存於 `PracticeStudio` 元件狀態，重新整理後回到預設值；後續可抽入 `usePracticeStore` 或 `localStorage`（「記住本裝置延遲基準」）。
+1. **雲端 Supabase 專案與外部音色檔待實際上線配置**：
+   - 程式碼已完成完整的 Supabase Auth、RLS SQL Migration、自動同步與 `/history` 儀表板（見 `docs/DEPLOY.md`）；未填入 `NEXT_PUBLIC_SUPABASE_URL` / `NEXT_PUBLIC_SUPABASE_ANON_KEY` 時自動維持完整 Guest-First 訪客體驗。
+2. **裝置硬體延遲基準尚未持久化**：
+   - `assessmentStrictness` 與 `octaveTolerance` 已抽入 `usePracticeStore` 並支援分享與常用設定組；自動偵測出的裝置硬體延遲基準後續可視需求存入 `localStorage`（「記住本裝置延遲基準」）。
 3. **外部真實樂器取樣檔尚未實際上傳至 Cloudflare R2**：
    - 程式碼已完成 `NEXT_PUBLIC_SOUNDFONT_BASE_URL` 外部化與按需載入架構（見 `docs/DEPLOY.md`），但目前未設定該環境變數，實際播放預設走零下載的 `Tone.PolySynth` 合成音色；待準備好 MP3 取樣檔並上傳 R2 後設定環境變數即可直接啟用。
 4. **ESLint 既有規則衝突（僅限舊有 `ScoreRenderer.tsx`）**：

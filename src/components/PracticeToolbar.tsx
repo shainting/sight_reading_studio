@@ -28,6 +28,7 @@ import {
   Music2,
   Play,
   Repeat,
+  Share2,
   SlidersHorizontal,
   Sparkles,
   Square,
@@ -65,6 +66,7 @@ import {
   TunerModeIcon,
   TuningForkIcon,
 } from './TunerIcons';
+import { AccountMenu } from './AccountMenu';
 
 export type AssessmentFlowState =
   | 'idle'
@@ -82,6 +84,7 @@ export interface PracticeToolbarProps {
   onPlayTunerHint: () => void;
   onNextScore: () => void;
   onCopySeed: (seed: number) => void;
+  onShareScore: () => void;
   onBackToWizard: (step?: WizardStep) => void;
   onBpmChange: (bpm: number) => void;
   onTogglePitchSound: () => void;
@@ -107,6 +110,7 @@ export function PracticeToolbar({
   onPlayTunerHint,
   onNextScore,
   onCopySeed,
+  onShareScore,
   onBackToWizard,
   onBpmChange,
   onTogglePitchSound,
@@ -1550,8 +1554,24 @@ export function PracticeToolbar({
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50/70 px-2 font-mono text-xs font-medium text-slate-600 transition-colors hover:border-slate-300 hover:bg-white hover:text-slate-900 sm:px-2.5"
           >
             <Copy className="h-3.5 w-3.5" />
-            <span>Seed</span>
+            <span className="hidden sm:inline">Seed</span>
           </button>
+
+          {/* 分享這題（行動端呼叫 navigator.share，桌機端複製網址） */}
+          <button
+            type="button"
+            onClick={onShareScore}
+            aria-label="分享這題"
+            data-testid="toolbar-share-button"
+            title="產生含 Seed 與設定的分享連結"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 text-xs font-semibold text-slate-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700 sm:px-2.5"
+          >
+            <Share2 className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">分享</span>
+          </button>
+
+          {/* 選配式帳號狀態選單（未登入顯示登入按鈕／已登入顯示頭像與歷程選單） */}
+          <AccountMenu compact />
           </div>
         </div>
       </div>

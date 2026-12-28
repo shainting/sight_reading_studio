@@ -14,11 +14,16 @@ import React, { useState } from 'react';
 import {
   Activity,
   ArrowRight,
+  Check,
   ChevronDown,
   ChevronUp,
+  Cloud,
+  CloudOff,
+  Loader2,
   Music2,
   Play,
   RotateCcw,
+  Share2,
   SlidersHorizontal,
   Square,
   Volume2,
@@ -31,6 +36,7 @@ import type {
 import type { RecordingPlaybackMode } from '@/engine/recordingPlayback';
 
 export type AssessmentResultViewMode = 'score' | 'piano_roll';
+export type CloudSyncState = 'idle' | 'saving' | 'saved' | 'error';
 
 export interface AssessmentSummaryPanelProps {
   result: AssessmentResult;
@@ -57,7 +63,11 @@ export interface AssessmentSummaryPanelProps {
   /** 結果頁流程操作 */
   onTryAgain: () => void;
   onNextScore: () => void;
+  onShareScore?: () => void;
   onExitAssessment: () => void;
+  /** 雲端自動同步狀態（僅已登入時顯示） */
+  cloudSyncState?: CloudSyncState;
+  isLoggedIn?: boolean;
 }
 
 const STRICTNESS_OPTIONS: ReadonlyArray<{
@@ -103,7 +113,10 @@ export function AssessmentSummaryPanel({
   onTogglePlayRecording,
   onTryAgain,
   onNextScore,
+  onShareScore,
   onExitAssessment,
+  cloudSyncState = 'idle',
+  isLoggedIn = false,
 }: AssessmentSummaryPanelProps) {
   const [isLatencyExpanded, setIsLatencyExpanded] = useState(false);
 
@@ -254,6 +267,20 @@ export function AssessmentSummaryPanel({
             </button>
           </div>
 
+          {/* 分享這題 */}
+          {onShareScore && (
+            <button
+              type="button"
+              data-testid="assessment-share-button"
+              onClick={onShareScore}
+              title="分享這題的樂譜與設定連結"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition-colors hover:border-indigo-300 hover:bg-indigo-50/70 hover:text-indigo-700"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              <span>分享這題</span>
+            </button>
+          )}
+
           {/* 重試同一題（保留相同 Seed 與樂譜） */}
           <button
             type="button"
@@ -330,6 +357,38 @@ export function AssessmentSummaryPanel({
 
         {/* 即時重算控制列 */}
         <div className="flex flex-wrap items-center gap-2">
+          {/* 雲端同步狀態提示（僅已登入時顯示） */}
+          {isLoggedIn && cloudSyncState !== 'idle' && (
+            <span
+              data-testid="cloud-sync-badge"
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-semibold ${
+                cloudSyncState === 'saved'
+                  ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
+                  : cloudSyncState === 'saving'
+                    ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200'
+                    : 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
+              }`}
+            >
+              {cloudSyncState === 'saving' ? (
+                <>
+                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <span>同步紀錄中…</span>
+                </>
+              ) : cloudSyncState === 'saved' ? (
+                <>
+                  <Cloud className="h-3 w-3" />
+                  <Check className="h-3 w-3" />
+                  <span>已同步雲端</span>
+                </>
+              ) : (
+                <>
+                  <CloudOff className="h-3 w-3" />
+                  <span>雲端同步失敗</span>
+                </>
+              )}
+            </span>
+          )}
+
           {/* Lenient / Moderate / Strict 分段切換 */}
           <div
             role="group"

@@ -7,7 +7,13 @@ import { create } from 'zustand';
 import { generateScore } from '@/engine/generator';
 import { KEY_SIGNATURE_IDS, TIME_SIGNATURE_IDS } from '@/engine/musicTheory';
 import { createPrng, normalizeSeed } from '@/engine/prng';
+import type { AssessmentStrictness } from '@/engine/assessmentTypes';
 import type { PlaybackCursor, PlaybackStatus } from '@/engine/audioPlayer';
+import {
+  sanitizeExerciseConfig,
+  type DecodedShareResult,
+  type ExerciseConfigSnapshot,
+} from '@/engine/shareCodec';
 import type {
   CursorMode,
   DifficultyLevel,
@@ -239,6 +245,16 @@ export interface PracticeState {
   // SATB 四部視唱混音狀態
   satbMixer: SatbMixerState;
 
+  // 視唱評分偏好（支援跨題目保留、分享連結還原與常用設定組套用）
+  assessmentStrictness: AssessmentStrictness;
+  octaveTolerance: boolean;
+
+  // 分享連結／歷史重練橫幅狀態
+  sharedScoreBanner: {
+    active: boolean;
+    source: 'share' | 'history' | null;
+  };
+
   // 視奏挑戰模式（倒數讀譜後自動開彈）
   challengeMode: boolean;
   studyDurationSec: number;
@@ -267,10 +283,15 @@ export interface PracticeState {
   startPractice: (customSeed?: string) => GeneratedScore;
   generateNextScore: () => GeneratedScore;
   regenerateWithSeed: (seedInput: string) => GeneratedScore;
+  loadExerciseFromParams: (decoded: DecodedShareResult) => GeneratedScore;
+  applySavedPreset: (rawConfig: unknown) => ExerciseConfigSnapshot;
+  dismissSharedScoreBanner: () => void;
   backToWizard: (step?: WizardStep) => void;
 
   setBpm: (bpm: number) => void;
   hydrateSavedBpm: () => void;
+  setAssessmentStrictness: (strictness: AssessmentStrictness) => void;
+  setOctaveTolerance: (enabled: boolean) => void;
   setPitchSoundEnabled: (enabled: boolean) => void;
   setMetronomeEnabled: (enabled: boolean) => void;
   setSubdivideMetronomeBeat: (enabled: boolean) => void;
@@ -401,6 +422,14 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
   disappearingMeasures: false,
 
   satbMixer: INITIAL_SATB_MIXER,
+
+  assessmentStrictness: 'moderate',
+  octaveTolerance: true,
+
+  sharedScoreBanner: {
+    active: false,
+    source: null,
+  },
 
   challengeMode: false,
   studyDurationSec: 15,
@@ -564,6 +593,7 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
       playbackStatus: 'idle',
       countInBeat: null,
       cursor: null,
+      sharedScoreBanner: { active: false, source: null },
       challengePhase: state.challengeMode ? 'studying' : 'idle',
       studyRemainingSec: state.studyDurationSec,
     });
@@ -581,6 +611,7 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
       playbackStatus: 'idle',
       countInBeat: null,
       cursor: null,
+      sharedScoreBanner: { active: false, source: null },
       challengePhase: state.challengeMode ? 'studying' : 'idle',
       studyRemainingSec: state.studyDurationSec,
     });
@@ -606,6 +637,151 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
     return score;
   },
 
+  loadExerciseFromParams: (decoded) => {
+    const score = generateScore(decoded.scoreConfig);
+    const clampedBpm = clampBpm(decoded.bpm);
+    saveBpm(clampedBpm);
+
+    const tonality: 'major' | 'minor' =
+      score.resolvedMode === 'major' ? 'major' : 'minor';
+    const keyChoiceId: KeyChoiceId = `${score.resolvedKey}:${tonality}`;
+    const nextSatbMixer: SatbMixerState = {
+      mutedParts: { soprano: false, alto: false, tenor: false, bass: false },
+      focusedPart: score.isSatb ? decoded.satbFocusedPart : null,
+    };
+
+    set({
+      view: 'studio',
+      config: {
+        instrument: score.config.instrument,
+        vocalPart: score.config.vocalPart ?? 'soprano',
+        tenorClef: score.config.tenorClef ?? 'bass',
+        level: score.config.level,
+        timeSignature: score.config.timeSignature,
+        keySignature: score.resolvedKey,
+        mode: score.resolvedMode,
+        measureCount: score.config.measureCount,
+      },
+      timeSigMultiSelect: false,
+      timeSigRandom: false,
+      selectedTimeSigs: [score.config.timeSignature],
+      keyMultiSelect: false,
+      keyRandomScope: null,
+      selectedKeyIds: [keyChoiceId],
+      minorModePreference:
+        score.resolvedMode === 'natural_minor'
+          ? 'natural_minor'
+          : 'harmonic_minor',
+      bpm: clampedBpm,
+      noteAnnotation: decoded.noteAnnotation,
+      octaveTolerance: decoded.octaveTolerance,
+      satbMixer: nextSatbMixer,
+      currentScore: score,
+      questionNumber: 1,
+      playbackStatus: 'idle',
+      countInBeat: null,
+      cursor: null,
+      challengeMode: false,
+      challengePhase: 'idle',
+      sharedScoreBanner: {
+        active: true,
+        source: decoded.source,
+      },
+    });
+    return score;
+  },
+
+  applySavedPreset: (rawConfig) => {
+    const clean = sanitizeExerciseConfig(rawConfig);
+    const clampedBpm = clampBpm(clean.bpm);
+    saveBpm(clampedBpm);
+
+    const tonality: 'major' | 'minor' =
+      clean.mode === 'major' ? 'major' : 'minor';
+    const fallbackKeyId: KeyChoiceId = `${clean.keySignature}:${tonality}`;
+    const pool = clean.wizardPool;
+
+    const nextSelectedTimeSigs =
+      pool?.selectedTimeSigs && pool.selectedTimeSigs.length > 0
+        ? pool.selectedTimeSigs
+        : pool?.timeSigRandom
+          ? []
+          : [clean.timeSignature];
+
+    const nextTimeSigRandom =
+      pool?.timeSigRandom !== undefined
+        ? pool.timeSigRandom
+        : nextSelectedTimeSigs.length === 0;
+
+    const nextSelectedKeyIds =
+      pool?.selectedKeyIds && pool.selectedKeyIds.length > 0
+        ? (pool.selectedKeyIds as KeyChoiceId[])
+        : pool?.keyRandomScope
+          ? []
+          : [fallbackKeyId];
+
+    const nextKeyRandomScope =
+      pool?.keyRandomScope !== undefined
+        ? pool.keyRandomScope
+        : nextSelectedKeyIds.length === 0
+          ? 'suggested'
+          : null;
+
+    set((state) => ({
+      config: {
+        instrument: clean.instrument,
+        vocalPart: clean.vocalPart,
+        tenorClef: clean.tenorClef,
+        level: clean.level,
+        timeSignature: clean.timeSignature,
+        keySignature: clean.keySignature,
+        mode: clean.mode,
+        measureCount: clean.measureCount,
+      },
+      timeSigMultiSelect: pool?.timeSigMultiSelect ?? false,
+      timeSigRandom: nextTimeSigRandom,
+      selectedTimeSigs: nextSelectedTimeSigs,
+      keyMultiSelect: pool?.keyMultiSelect ?? false,
+      keyFilterTab: pool?.keyFilterTab ?? 'suggested',
+      keyRandomScope: nextKeyRandomScope,
+      selectedKeyIds: nextSelectedKeyIds,
+      minorModePreference:
+        pool?.minorModePreference ??
+        (clean.mode === 'natural_minor' ? 'natural_minor' : 'harmonic_minor'),
+      bpm: clampedBpm,
+      noteAnnotation: clean.noteAnnotation ?? state.noteAnnotation,
+      octaveTolerance: clean.octaveTolerance ?? state.octaveTolerance,
+      assessmentStrictness: clean.strictness ?? state.assessmentStrictness,
+      pitchSoundEnabled: clean.pitchSoundEnabled ?? state.pitchSoundEnabled,
+      metronomeEnabled: clean.metronomeEnabled ?? state.metronomeEnabled,
+      subdivideMetronomeBeat:
+        clean.subdivideMetronomeBeat ?? state.subdivideMetronomeBeat,
+      countInEnabled: clean.countInEnabled ?? state.countInEnabled,
+      cursorMode: clean.cursorMode ?? state.cursorMode,
+      tunerHintType: clean.tunerHintType ?? state.tunerHintType,
+      challengeMode: clean.challengeMode ?? state.challengeMode,
+      satbMixer:
+        clean.instrument === 'vocal_satb' && clean.satbFocusedPart
+          ? {
+              mutedParts: {
+                soprano: false,
+                alto: false,
+                tenor: false,
+                bass: false,
+              },
+              focusedPart: clean.satbFocusedPart,
+            }
+          : INITIAL_SATB_MIXER,
+    }));
+
+    return clean;
+  },
+
+  dismissSharedScoreBanner: () =>
+    set({
+      sharedScoreBanner: { active: false, source: null },
+    }),
+
   backToWizard: (step) =>
     set((state) => ({
       view: 'wizard',
@@ -614,6 +790,7 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
       countInBeat: null,
       cursor: null,
       challengePhase: 'idle',
+      sharedScoreBanner: { active: false, source: null },
     })),
 
   setBpm: (bpm) => {
@@ -624,6 +801,9 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
   hydrateSavedBpm: () => {
     set({ bpm: loadSavedBpm() });
   },
+  setAssessmentStrictness: (strictness) =>
+    set({ assessmentStrictness: strictness }),
+  setOctaveTolerance: (enabled) => set({ octaveTolerance: enabled }),
   setPitchSoundEnabled: (enabled) => set({ pitchSoundEnabled: enabled }),
   setMetronomeEnabled: (enabled) => set({ metronomeEnabled: enabled }),
   setSubdivideMetronomeBeat: (enabled) => set({ subdivideMetronomeBeat: enabled }),

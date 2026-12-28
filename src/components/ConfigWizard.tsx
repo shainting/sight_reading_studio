@@ -47,6 +47,8 @@ import {
 } from '@/store/usePracticeStore';
 import { getScoreAudioPlayer } from '@/engine/audioPlayer';
 import { LevelPreviewPanel } from './LevelPreviewPanel';
+import { AccountMenu } from './AccountMenu';
+import { SavedPresetsBar } from './SavedPresetsBar';
 
 type InstrumentCategory = 'keyboard' | 'strings' | 'voice';
 
@@ -351,14 +353,14 @@ export function ConfigWizard() {
             </button>
           </div>
 
-          {/* 最右側快捷進入模式／開始按鈕 */}
+          {/* 最右側快捷進入模式／開始按鈕與選配帳號狀態區 */}
           <button
             type="button"
             data-testid="wizard-quick-start"
             onClick={handleQuickStartArrow}
             title={wizardStep === 'mode' ? '立即開始練習' : '前往選擇練習模式'}
             aria-label={wizardStep === 'mode' ? '立即開始練習' : '前往選擇練習模式'}
-            className={`relative flex shrink-0 items-center justify-center border-l border-slate-100 px-5 transition-colors ${
+            className={`relative flex shrink-0 items-center justify-center border-l border-slate-100 px-4 transition-colors sm:px-5 ${
               wizardStep === 'mode'
                 ? 'bg-indigo-50 text-indigo-700'
                 : 'bg-white text-indigo-900 hover:bg-indigo-50 hover:text-indigo-700'
@@ -369,11 +371,17 @@ export function ConfigWizard() {
             )}
             <Play className="h-4 w-4 fill-current" />
           </button>
+
+          <div className="flex shrink-0 items-center border-l border-slate-100 px-2.5 sm:px-3.5">
+            <AccountMenu />
+          </div>
         </div>
       </nav>
 
       {/* 主內容區（專注呈現當前步驟，清爽留白） */}
-      <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-between px-4 py-8 sm:px-6 sm:py-12">
+      <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-between px-4 py-6 sm:px-6 sm:py-10">
+        {/* 常用設定組（已登入顯示快速套用與儲存；訪客呈現低調登入提示） */}
+        <SavedPresetsBar />
         {/* ==================== 步驟 1：樂器選擇 ==================== */}
         {wizardStep === 'instrument' && (
           <div className="mx-auto flex w-full max-w-2xl flex-col">
