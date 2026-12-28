@@ -29,7 +29,6 @@ import {
   Play,
   Repeat,
   Share2,
-  SlidersHorizontal,
   Sparkles,
   Square,
   Type,
@@ -713,39 +712,141 @@ export function PracticeToolbar({
           </div>
         </div>
 
-        {/* 中段：播放（停止）與播放選項 */}
+        {/* 中段：播放（停止＋播放選項下拉選單）與視唱評分模式 */}
         <div className="order-2 flex shrink-0 items-center justify-center gap-1.5 sm:order-none sm:gap-2">
-          {/* 播放／停止（純圖示：播放中切換為停止按鈕，按下即停止並重置游標） */}
-          <button
-            type="button"
-            onClick={onTogglePlay}
-            aria-label={
-              isPlayingOrCountIn
-                ? '停止'
-                : challengePhase === 'studying'
-                  ? '立即開彈'
-                  : '播放'
-            }
-            title={
-              isPlayingOrCountIn
-                ? '停止（快捷鍵 Space）'
-                : challengePhase === 'studying'
-                  ? '立即開彈（快捷鍵 Space）'
-                  : '播放（快捷鍵 Space）'
-            }
-            data-testid="transport-play-button"
-            className={`inline-flex h-8 w-10 items-center justify-center rounded-lg text-white shadow-xs transition-all active:scale-[0.96] ${
-              isPlayingOrCountIn
-                ? 'bg-rose-600 hover:bg-rose-700'
-                : 'bg-indigo-600 hover:bg-indigo-700'
-            }`}
-          >
-            {isPlayingOrCountIn ? (
-              <Square className="h-3.5 w-3.5 fill-current" />
-            ) : (
-              <Play className="h-4 w-4 fill-current" />
+          {/* 播放／停止 ＋ 播放選項複合下拉選單（Split Button） */}
+          <div ref={playbackMenuRef} className="sm:relative">
+            <div className="inline-flex items-stretch rounded-lg shadow-xs">
+              <button
+                type="button"
+                onClick={onTogglePlay}
+                aria-label={
+                  isPlayingOrCountIn
+                    ? '停止'
+                    : challengePhase === 'studying'
+                      ? '立即開彈'
+                      : '播放'
+                }
+                title={
+                  isPlayingOrCountIn
+                    ? '停止（快捷鍵 Space）'
+                    : challengePhase === 'studying'
+                      ? '立即開彈（快捷鍵 Space）'
+                      : '播放（快捷鍵 Space）'
+                }
+                data-testid="transport-play-button"
+                className={`inline-flex h-8 w-10 items-center justify-center rounded-l-lg text-white transition-colors active:scale-[0.98] ${
+                  isPlayingOrCountIn
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-indigo-600 hover:bg-indigo-700'
+                }`}
+              >
+                {isPlayingOrCountIn ? (
+                  <Square className="h-3.5 w-3.5 fill-current" />
+                ) : (
+                  <Play className="h-4 w-4 fill-current" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                aria-haspopup="true"
+                aria-expanded={isPlaybackMenuOpen}
+                aria-controls="playback-options-popover"
+                aria-label="播放選項"
+                data-testid="playback-options-trigger"
+                title={`播放選項（${playbackOptionsSummaryTitle}）`}
+                onClick={() => {
+                  setIsBpmSliderOpen(false);
+                  setOpenMenu((prev) =>
+                    prev === 'playback' ? null : 'playback'
+                  );
+                }}
+                className={`inline-flex h-8 items-center justify-center rounded-r-lg border-l border-white/25 px-1.5 text-white transition-colors ${
+                  isPlayingOrCountIn
+                    ? isPlaybackMenuOpen
+                      ? 'bg-rose-800'
+                      : 'bg-rose-600 hover:bg-rose-700'
+                    : isPlaybackMenuOpen
+                      ? 'bg-indigo-800'
+                      : 'bg-indigo-600 hover:bg-indigo-700'
+                }`}
+              >
+                <ChevronDown
+                  className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                    isPlaybackMenuOpen ? 'rotate-180' : ''
+                  }`}
+                />
+              </button>
+            </div>
+
+            {isPlaybackMenuOpen && (
+              <div
+                id="playback-options-popover"
+                role="dialog"
+                aria-label="播放選項設定"
+                data-testid="playback-options-menu"
+                className="absolute inset-x-3 top-full z-50 mt-1.5 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg ring-1 ring-slate-900/5 sm:inset-x-auto sm:left-0 sm:w-72"
+              >
+                <div className="border-b border-slate-100 px-2.5 pt-1 pb-1.5">
+                  <span className="text-[11px] font-bold tracking-wide text-slate-500">
+                    播放選項
+                  </span>
+                </div>
+
+                <div className="mt-1 flex flex-col gap-0.5">
+                  {playbackSwitchItems.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="switch"
+                      aria-checked={item.checked}
+                      aria-label={item.ariaLabel}
+                      data-testid={item.testId}
+                      onClick={item.onToggle}
+                      className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-slate-50"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                            item.checked
+                              ? 'bg-indigo-50 text-indigo-600'
+                              : 'bg-slate-100 text-slate-400'
+                          }`}
+                        >
+                          {item.icon}
+                        </span>
+                        <div className="min-w-0">
+                          <div
+                            className={`text-xs font-semibold ${
+                              item.checked ? 'text-slate-800' : 'text-slate-500'
+                            }`}
+                          >
+                            {item.label}
+                          </div>
+                          <div className="truncate text-[11px] text-slate-400">
+                            {item.description}
+                          </div>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          item.checked ? 'bg-indigo-600' : 'bg-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                            item.checked ? 'translate-x-4.5' : 'translate-x-0.5'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             )}
-          </button>
+          </div>
 
           {/* 視唱評分模式開關／錄音即時狀態與 RMS VU Meter */}
           {isRecordingSession ? (
@@ -857,106 +958,6 @@ export function PracticeToolbar({
               </span>
             </button>
           )}
-
-          {/* 「播放選項」純圖示下拉清單（音高聲音、節拍器聲音、預備拍、循環播放） */}
-          <div ref={playbackMenuRef} className="sm:relative">
-            <button
-              type="button"
-              aria-haspopup="true"
-              aria-expanded={isPlaybackMenuOpen}
-              aria-controls="playback-options-popover"
-              aria-label="播放選項"
-              data-testid="playback-options-trigger"
-              title={`播放選項（${playbackOptionsSummaryTitle}）`}
-              onClick={() => {
-                setIsBpmSliderOpen(false);
-                setOpenMenu((prev) => (prev === 'playback' ? null : 'playback'));
-              }}
-              className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2 transition-colors ${
-                isPlaybackMenuOpen
-                  ? 'border-indigo-300 bg-indigo-50 text-indigo-700 shadow-2xs'
-                  : 'border-slate-200 bg-white text-slate-700 hover:border-slate-300 hover:bg-slate-50'
-              }`}
-            >
-              <SlidersHorizontal
-                className={`h-4 w-4 ${
-                  isPlaybackMenuOpen ? 'text-indigo-600' : 'text-slate-600'
-                }`}
-              />
-              <ChevronDown
-                className={`h-3 w-3 text-slate-400 transition-transform duration-150 ${
-                  isPlaybackMenuOpen ? 'rotate-180 text-indigo-600' : ''
-                }`}
-              />
-            </button>
-
-            {isPlaybackMenuOpen && (
-              <div
-                id="playback-options-popover"
-                role="dialog"
-                aria-label="播放選項設定"
-                data-testid="playback-options-menu"
-                className="absolute inset-x-3 top-full z-50 mt-1.5 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg ring-1 ring-slate-900/5 sm:inset-x-auto sm:left-1/2 sm:w-72 sm:-translate-x-1/2"
-              >
-                <div className="border-b border-slate-100 px-2.5 pt-1 pb-1.5">
-                  <span className="text-[11px] font-bold tracking-wide text-slate-500">
-                    播放選項
-                  </span>
-                </div>
-
-                <div className="mt-1 flex flex-col gap-0.5">
-                  {playbackSwitchItems.map((item) => (
-                    <button
-                      key={item.id}
-                      type="button"
-                      role="switch"
-                      aria-checked={item.checked}
-                      aria-label={item.ariaLabel}
-                      data-testid={item.testId}
-                      onClick={item.onToggle}
-                      className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-slate-50"
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span
-                          className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
-                            item.checked
-                              ? 'bg-indigo-50 text-indigo-600'
-                              : 'bg-slate-100 text-slate-400'
-                          }`}
-                        >
-                          {item.icon}
-                        </span>
-                        <div className="min-w-0">
-                          <div
-                            className={`text-xs font-semibold ${
-                              item.checked ? 'text-slate-800' : 'text-slate-500'
-                            }`}
-                          >
-                            {item.label}
-                          </div>
-                          <div className="truncate text-[11px] text-slate-400">
-                            {item.description}
-                          </div>
-                        </div>
-                      </div>
-
-                      <span
-                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                          item.checked ? 'bg-indigo-600' : 'bg-slate-300'
-                        }`}
-                      >
-                        <span
-                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
-                            item.checked ? 'translate-x-4.5' : 'translate-x-0.5'
-                          }`}
-                        />
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
         </div>
 
         {/* 右段：sm+ 維持單一靠右群組；手機（< sm）拆分為第 1 列右側「下一題」＋ 第 2 列滿寬輔助工具列 */}
