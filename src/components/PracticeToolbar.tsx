@@ -10,6 +10,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -77,9 +78,19 @@ export type AssessmentFlowState =
 
 export interface PracticeToolbarProps {
   onTogglePlay: () => void;
-  onToggleAssessmentMode: () => void;
+  onStartAssessmentRecording: () => void;
+  onExitAssessmentMode: () => void;
   onStopAssessmentRecording: () => void;
   onCancelAssessmentRecording: () => void;
+  onOpenAssessmentOptions?: () => void;
+  muteMetronomeDuringRecord: boolean;
+  onToggleMuteMetronomeDuringRecord: () => void;
+  muteGuidePitchDuringRecord: boolean;
+  onToggleMuteGuidePitchDuringRecord: () => void;
+  showHeadphoneTip?: boolean;
+  onDismissHeadphoneTip?: () => void;
+  inAppBrowserName?: string | null;
+  isInsecureHttpEnv?: boolean;
   onPlayTunerHint: () => void;
   onNextScore: () => void;
   onCopySeed: (seed: number) => void;
@@ -103,9 +114,19 @@ export interface PracticeToolbarProps {
 
 export function PracticeToolbar({
   onTogglePlay,
-  onToggleAssessmentMode,
+  onStartAssessmentRecording,
+  onExitAssessmentMode,
   onStopAssessmentRecording,
   onCancelAssessmentRecording,
+  onOpenAssessmentOptions,
+  muteMetronomeDuringRecord,
+  onToggleMuteMetronomeDuringRecord,
+  muteGuidePitchDuringRecord,
+  onToggleMuteGuidePitchDuringRecord,
+  showHeadphoneTip = false,
+  onDismissHeadphoneTip,
+  inAppBrowserName = null,
+  isInsecureHttpEnv = false,
   onPlayTunerHint,
   onNextScore,
   onCopySeed,
@@ -157,7 +178,7 @@ export function PracticeToolbar({
   const [draftBpm, setDraftBpm] = useState<string | null>(null);
   /** 目前展開的工具列下拉清單（互斥，避免重疊） */
   const [openMenu, setOpenMenu] = useState<
-    'info' | 'playback' | 'display' | 'tuner' | null
+    'info' | 'playback' | 'assessment' | 'display' | 'tuner' | null
   >(null);
   /** 節拍器 BPM 浮動滑桿開關（僅於 focus 節拍數值欄位時以 position: absolute 顯示） */
   const [isBpmSliderOpen, setIsBpmSliderOpen] = useState(false);
@@ -167,12 +188,14 @@ export function PracticeToolbar({
   >('solfege_fixed');
   const infoMenuRef = useRef<HTMLDivElement | null>(null);
   const playbackMenuRef = useRef<HTMLDivElement | null>(null);
+  const assessmentMenuRef = useRef<HTMLDivElement | null>(null);
   const displayMenuRef = useRef<HTMLDivElement | null>(null);
   const tunerMenuRef = useRef<HTMLDivElement | null>(null);
   const bpmControlRef = useRef<HTMLDivElement | null>(null);
 
   const isInfoMenuOpen = openMenu === 'info';
   const isPlaybackMenuOpen = openMenu === 'playback';
+  const isAssessmentMenuOpen = openMenu === 'assessment';
   const isDisplayMenuOpen = openMenu === 'display';
   const isTunerMenuOpen = openMenu === 'tuner';
 
@@ -184,10 +207,11 @@ export function PracticeToolbar({
       const target = event.target as Node;
       const inInfo = infoMenuRef.current?.contains(target) ?? false;
       const inPlayback = playbackMenuRef.current?.contains(target) ?? false;
+      const inAssessment = assessmentMenuRef.current?.contains(target) ?? false;
       const inDisplay = displayMenuRef.current?.contains(target) ?? false;
       const inTuner = tunerMenuRef.current?.contains(target) ?? false;
       const inBpm = bpmControlRef.current?.contains(target) ?? false;
-      if (!inInfo && !inPlayback && !inDisplay && !inTuner) {
+      if (!inInfo && !inPlayback && !inAssessment && !inDisplay && !inTuner) {
         setOpenMenu(null);
       }
       if (!inBpm) {
@@ -916,47 +940,291 @@ export function PracticeToolbar({
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              onClick={onToggleAssessmentMode}
-              disabled={isAnalyzingPitch}
-              aria-pressed={isAssessmentModeActive}
-              aria-label={
-                isAnalyzingPitch
-                  ? '正在分析音高'
-                  : isAssessmentModeActive
-                    ? '退出視唱評分模式'
-                    : '開啟視唱評分模式'
-              }
-              title={
-                isAnalyzingPitch
-                  ? '正在分析視唱表現…'
-                  : isAssessmentModeActive
-                    ? '目前處於自動視唱評分模式（點擊可退出）'
-                    : '開啟自動視唱評分模式（Auto-Assessment）'
-              }
-              data-testid="assessment-mode-toggle"
-              className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold transition-all active:scale-[0.96] disabled:cursor-not-allowed disabled:opacity-60 ${
-                isAssessmentModeActive
-                  ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs hover:bg-indigo-700'
-                  : 'border-rose-200 bg-rose-50/80 text-rose-700 hover:border-rose-300 hover:bg-rose-100'
-              }`}
-            >
-              {isAnalyzingPitch ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : isAssessmentModeActive ? (
-                <Sparkles className="h-3.5 w-3.5" />
-              ) : (
-                <Mic className="h-4 w-4" />
+            <div ref={assessmentMenuRef} className="sm:relative">
+              <div className="inline-flex items-stretch rounded-lg shadow-xs">
+                {/* 左半主按鈕：點擊直接開始錄音評分 */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenMenu(null);
+                    onStartAssessmentRecording();
+                  }}
+                  disabled={isAnalyzingPitch}
+                  aria-label={
+                    isAnalyzingPitch ? '正在分析音高' : '開始視唱評分錄音'
+                  }
+                  title={
+                    isAnalyzingPitch
+                      ? '正在分析視唱表現…'
+                      : '點擊立即開始錄音評分（右側箭頭可調整錄音防呆設定）'
+                  }
+                  data-testid="assessment-mode-toggle"
+                  className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-l-lg border px-2.5 text-xs font-semibold transition-colors active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-60 ${
+                    isAssessmentModeActive
+                      ? 'border-indigo-600 bg-indigo-600 text-white hover:bg-indigo-700'
+                      : 'border-rose-200 bg-rose-50/80 text-rose-700 hover:border-rose-300 hover:bg-rose-100'
+                  }`}
+                >
+                  {isAnalyzingPitch ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : isAssessmentModeActive ? (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  ) : (
+                    <Mic className="h-4 w-4" />
+                  )}
+                  <span className="hidden md:inline">
+                    {isAnalyzingPitch
+                      ? '分析中'
+                      : isAssessmentModeActive
+                        ? '評分模式'
+                        : '視唱評分'}
+                  </span>
+                </button>
+
+                {/* 右半下拉箭頭：展開視唱評分選項（開始錄音評分＋錄音防呆開關＋耳機提示） */}
+                <button
+                  type="button"
+                  disabled={isAnalyzingPitch}
+                  aria-haspopup="true"
+                  aria-expanded={isAssessmentMenuOpen}
+                  aria-controls="assessment-options-popover"
+                  aria-label="視唱評分選項"
+                  data-testid="assessment-options-trigger"
+                  title="視唱評分選項與錄音防呆設定"
+                  onClick={() => {
+                    setIsBpmSliderOpen(false);
+                    const willOpen = openMenu !== 'assessment';
+                    setOpenMenu(willOpen ? 'assessment' : null);
+                    if (willOpen) {
+                      onOpenAssessmentOptions?.();
+                    }
+                  }}
+                  className={`inline-flex h-8 items-center justify-center rounded-r-lg border border-l-0 px-1.5 transition-colors disabled:cursor-not-allowed disabled:opacity-60 ${
+                    isAssessmentModeActive
+                      ? isAssessmentMenuOpen
+                        ? 'border-indigo-800 bg-indigo-800 text-white'
+                        : 'border-indigo-600 border-l border-l-white/25 bg-indigo-600 text-white hover:bg-indigo-700'
+                      : isAssessmentMenuOpen
+                        ? 'border-rose-300 bg-rose-100 text-rose-800'
+                        : 'border-rose-200 border-l border-l-rose-200/80 bg-rose-50/80 text-rose-700 hover:border-rose-300 hover:bg-rose-100'
+                  }`}
+                >
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                      isAssessmentMenuOpen ? 'rotate-180' : ''
+                    }`}
+                  />
+                </button>
+              </div>
+
+              {isAssessmentMenuOpen && (
+                <div
+                  id="assessment-options-popover"
+                  role="dialog"
+                  aria-label="視唱評分選項"
+                  data-testid="assessment-options-menu"
+                  className="absolute inset-x-3 top-full z-50 mt-1.5 rounded-xl border border-slate-200 bg-white p-2 shadow-lg ring-1 ring-slate-900/5 sm:inset-x-auto sm:left-1/2 sm:w-80 sm:-translate-x-1/2"
+                >
+                  <div className="border-b border-slate-100 px-2 pt-0.5 pb-1.5">
+                    <span className="text-[11px] font-bold tracking-wide text-slate-500">
+                      視唱評分選項
+                    </span>
+                  </div>
+
+                  {/* 開始錄音評分主按鈕 */}
+                  <div className="mt-2 px-1">
+                    <button
+                      type="button"
+                      data-testid="start-assessment-recording-button"
+                      onClick={() => {
+                        setOpenMenu(null);
+                        onStartAssessmentRecording();
+                      }}
+                      className="flex w-full items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition-all hover:bg-rose-700 active:scale-[0.98]"
+                    >
+                      <Mic className="h-4 w-4" />
+                      <span>開始錄音評分</span>
+                    </button>
+                  </div>
+
+                  {/* 兩個錄音防呆 Switch 開關 */}
+                  <div className="mt-2 flex flex-col gap-0.5 border-t border-slate-100 pt-1.5">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={muteMetronomeDuringRecord}
+                      aria-label="錄音時關閉節拍器聲音"
+                      data-testid="mute-metronome-during-record-toggle"
+                      onClick={onToggleMuteMetronomeDuringRecord}
+                      className="flex w-full items-center justify-between gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-slate-50"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                            muteMetronomeDuringRecord
+                              ? 'bg-indigo-50 text-indigo-600'
+                              : 'bg-slate-100 text-slate-400'
+                          }`}
+                        >
+                          <VolumeX className="h-4 w-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <div
+                            className={`text-xs font-semibold ${
+                              muteMetronomeDuringRecord
+                                ? 'text-slate-800'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            錄音時關閉節拍器聲音
+                          </div>
+                          <div className="truncate text-[11px] text-slate-400">
+                            僅保留視覺閃爍與游標
+                          </div>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          muteMetronomeDuringRecord
+                            ? 'bg-indigo-600'
+                            : 'bg-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                            muteMetronomeDuringRecord
+                              ? 'translate-x-4.5'
+                              : 'translate-x-0.5'
+                          }`}
+                        />
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={muteGuidePitchDuringRecord}
+                      aria-label="錄音時靜音示範音高"
+                      data-testid="mute-guide-pitch-during-record-toggle"
+                      onClick={onToggleMuteGuidePitchDuringRecord}
+                      className="flex w-full items-center justify-between gap-3 rounded-lg px-2 py-2 text-left transition-colors hover:bg-slate-50"
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                            muteGuidePitchDuringRecord
+                              ? 'bg-indigo-50 text-indigo-600'
+                              : 'bg-slate-100 text-slate-400'
+                          }`}
+                        >
+                          <Music2 className="h-4 w-4" />
+                        </span>
+                        <div className="min-w-0">
+                          <div
+                            className={`text-xs font-semibold ${
+                              muteGuidePitchDuringRecord
+                                ? 'text-slate-800'
+                                : 'text-slate-600'
+                            }`}
+                          >
+                            錄音時靜音示範音高
+                          </div>
+                          <div className="truncate text-[11px] text-slate-400">
+                            防止外放音高干擾麥克風分析
+                          </div>
+                        </div>
+                      </div>
+
+                      <span
+                        className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+                          muteGuidePitchDuringRecord
+                            ? 'bg-indigo-600'
+                            : 'bg-slate-300'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow-xs transition-transform ${
+                            muteGuidePitchDuringRecord
+                              ? 'translate-x-4.5'
+                              : 'translate-x-0.5'
+                          }`}
+                        />
+                      </span>
+                    </button>
+                  </div>
+
+                  {/* 內建 WebView / 非 HTTPS 環境警示 */}
+                  {inAppBrowserName && (
+                    <div
+                      role="alert"
+                      data-testid="in-app-browser-warning"
+                      className="mt-2 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] leading-relaxed text-rose-900"
+                    >
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                      <span>
+                        偵測到 <strong>{inAppBrowserName}</strong> 內建瀏覽器，建議改用{' '}
+                        <strong>Chrome</strong> 或 <strong>Safari</strong> 開啟以穩定錄音。
+                      </span>
+                    </div>
+                  )}
+
+                  {!inAppBrowserName && isInsecureHttpEnv && (
+                    <div
+                      role="alert"
+                      data-testid="insecure-http-warning"
+                      className="mt-2 flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 text-[11px] leading-relaxed text-rose-900"
+                    >
+                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                      <span>
+                        非 HTTPS 環境可能無法啟用麥克風，請改以 HTTPS 或 localhost 開啟。
+                      </span>
+                    </div>
+                  )}
+
+                  {/* 首次耳機提示 */}
+                  {showHeadphoneTip && (
+                    <div
+                      data-testid="headphone-tip-banner"
+                      className="mt-2 flex items-start justify-between gap-2 rounded-lg border border-amber-200/80 bg-amber-50/90 px-2.5 py-2 text-[11px] leading-relaxed text-amber-900"
+                    >
+                      <div className="flex items-start gap-1.5">
+                        <Headphones className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600" />
+                        <span>
+                          建議配戴耳機錄音，或開啟上方「錄音時關閉節拍器聲音」避免漏音干擾。
+                        </span>
+                      </div>
+                      {onDismissHeadphoneTip && (
+                        <button
+                          type="button"
+                          onClick={onDismissHeadphoneTip}
+                          className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold text-amber-800 hover:bg-amber-200/60"
+                        >
+                          知道了
+                        </button>
+                      )}
+                    </div>
+                  )}
+
+                  {/* 若正在檢視評分結果，提供退出清除選項 */}
+                  {isAssessmentModeActive && (
+                    <div className="mt-2 border-t border-slate-100 pt-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setOpenMenu(null);
+                          onExitAssessmentMode();
+                        }}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-800"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                        <span>退出評分模式並清除結果</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
-              <span className="hidden md:inline">
-                {isAnalyzingPitch
-                  ? '分析中'
-                  : isAssessmentModeActive
-                    ? '評分模式'
-                    : '視唱評分'}
-              </span>
-            </button>
+            </div>
           )}
         </div>
 
