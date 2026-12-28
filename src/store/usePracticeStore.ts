@@ -10,6 +10,7 @@ import { createPrng, normalizeSeed } from '@/engine/prng';
 import type { AssessmentStrictness } from '@/engine/assessmentTypes';
 import type { PlaybackCursor, PlaybackStatus } from '@/engine/audioPlayer';
 import {
+  EXERCISE_CONFIG_SCHEMA_VERSION,
   sanitizeExerciseConfig,
   type DecodedShareResult,
   type ExerciseConfigSnapshot,
@@ -28,8 +29,65 @@ import type {
   VocalPartId,
 } from '@/engine/types';
 
-export type AppView = 'wizard' | 'studio';
+export type AppView = 'home' | 'wizard' | 'studio';
 export type ChallengePhase = 'idle' | 'studying' | 'playing' | 'completed';
+
+/** 本機最近練習紀錄（Guest-First 離線與自由練習紀錄，僅存輕量配方 JSON） */
+export interface LocalRecentExercise {
+  id: string;
+  createdAt: string;
+  seed: string;
+  exerciseConfig: ExerciseConfigSnapshot;
+  isRandomTime: boolean;
+  isRandomKey: boolean;
+}
+
+export const RECENT_EXERCISES_STORAGE_KEY = 'sightread-studio:recent-exercises';
+const MAX_LOCAL_RECENT_EXERCISES = 20;
+
+export function loadLocalRecentExercises(): LocalRecentExercise[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(RECENT_EXERCISES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const cleaned: LocalRecentExercise[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const obj = item as Record<string, unknown>;
+      if (typeof obj.id !== 'string' || typeof obj.seed !== 'string') continue;
+      cleaned.push({
+        id: obj.id,
+        createdAt:
+          typeof obj.createdAt === 'string'
+            ? obj.createdAt
+            : new Date().toISOString(),
+        seed: obj.seed,
+        exerciseConfig: sanitizeExerciseConfig(obj.exerciseConfig),
+        isRandomTime: Boolean(obj.isRandomTime),
+        isRandomKey: Boolean(obj.isRandomKey),
+      });
+    }
+    return cleaned.slice(0, MAX_LOCAL_RECENT_EXERCISES);
+  } catch {
+    return [];
+  }
+}
+
+export function saveLocalRecentExercises(
+  items: readonly LocalRecentExercise[]
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      RECENT_EXERCISES_STORAGE_KEY,
+      JSON.stringify(items.slice(0, MAX_LOCAL_RECENT_EXERCISES))
+    );
+  } catch {
+    // 忽略隱私模式或禁用儲存空間之環境
+  }
+}
 
 /** 影片風格設定精靈之步驟識別碼 */
 export type WizardStep = 'instrument' | 'level' | 'time' | 'key' | 'mode';
@@ -255,6 +313,9 @@ export interface PracticeState {
     source: 'share' | 'history' | null;
   };
 
+  // 本機最近練習紀錄（供首頁「最近練習」清單顯示，含未登入訪客）
+  localRecentExercises: LocalRecentExercise[];
+
   // 視奏挑戰模式（倒數讀譜後自動開彈）
   challengeMode: boolean;
   studyDurationSec: number;
@@ -286,7 +347,10 @@ export interface PracticeState {
   loadExerciseFromParams: (decoded: DecodedShareResult) => GeneratedScore;
   applySavedPreset: (rawConfig: unknown) => ExerciseConfigSnapshot;
   dismissSharedScoreBanner: () => void;
+  openHome: () => void;
+  openWizard: (step?: WizardStep) => void;
   backToWizard: (step?: WizardStep) => void;
+  hydrateLocalRecentExercises: () => void;
 
   setBpm: (bpm: number) => void;
   hydrateSavedBpm: () => void;
@@ -390,8 +454,64 @@ function buildResolvedScoreConfig(
   };
 }
 
+function buildLocalRecentEntry(
+  state: PracticeState,
+  score: GeneratedScore
+): LocalRecentExercise {
+  const isRandomTime =
+    state.timeSigRandom || state.selectedTimeSigs.length !== 1;
+  const isRandomKey =
+    state.keyRandomScope !== null || state.selectedKeyIds.length !== 1;
+  const exerciseConfig: ExerciseConfigSnapshot = {
+    schemaVersion: EXERCISE_CONFIG_SCHEMA_VERSION,
+    instrument: score.config.instrument,
+    vocalPart: score.config.vocalPart ?? 'soprano',
+    tenorClef: score.config.tenorClef ?? 'bass',
+    level: score.config.level,
+    timeSignature: score.config.timeSignature,
+    keySignature: score.resolvedKey,
+    mode: score.resolvedMode,
+    measureCount: score.config.measureCount,
+    bpm: state.bpm,
+    noteAnnotation: state.noteAnnotation,
+    octaveTolerance: state.octaveTolerance,
+    strictness: state.assessmentStrictness,
+    satbFocusedPart: score.isSatb ? state.satbMixer.focusedPart : null,
+    challengeMode: state.challengeMode,
+    wizardPool: {
+      timeSigRandom: state.timeSigRandom,
+      timeSigMultiSelect: state.timeSigMultiSelect,
+      selectedTimeSigs: state.selectedTimeSigs,
+      keyRandomScope: state.keyRandomScope,
+      keyMultiSelect: state.keyMultiSelect,
+      keyFilterTab: state.keyFilterTab,
+      selectedKeyIds: state.selectedKeyIds,
+      minorModePreference: state.minorModePreference,
+    },
+  };
+
+  return {
+    id: `local-${Date.now()}-${score.seed}`,
+    createdAt: new Date().toISOString(),
+    seed: String(score.seed),
+    exerciseConfig,
+    isRandomTime,
+    isRandomKey,
+  };
+}
+
+function appendLocalRecent(
+  prev: readonly LocalRecentExercise[],
+  nextItem: LocalRecentExercise
+): LocalRecentExercise[] {
+  const deduped = prev.filter((item) => item.seed !== nextItem.seed);
+  const updated = [nextItem, ...deduped].slice(0, MAX_LOCAL_RECENT_EXERCISES);
+  saveLocalRecentExercises(updated);
+  return updated;
+}
+
 export const usePracticeStore = create<PracticeState>((set, get) => ({
-  view: 'wizard',
+  view: 'home',
   wizardStep: 'instrument',
   config: DEFAULT_CONFIG,
   currentScore: null,
@@ -430,6 +550,8 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
     active: false,
     source: null,
   },
+
+  localRecentExercises: [],
 
   challengeMode: false,
   studyDurationSec: 15,
@@ -585,6 +707,10 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
         : createFreshSeed();
     const resolvedConfig = buildResolvedScoreConfig(state, seedValue);
     const score = generateScore(resolvedConfig);
+    const nextRecents = appendLocalRecent(
+      state.localRecentExercises,
+      buildLocalRecentEntry(state, score)
+    );
 
     set({
       view: 'studio',
@@ -594,6 +720,7 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
       countInBeat: null,
       cursor: null,
       sharedScoreBanner: { active: false, source: null },
+      localRecentExercises: nextRecents,
       challengePhase: state.challengeMode ? 'studying' : 'idle',
       studyRemainingSec: state.studyDurationSec,
     });
@@ -604,6 +731,10 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
     const state = get();
     const resolvedConfig = buildResolvedScoreConfig(state, createFreshSeed());
     const score = generateScore(resolvedConfig);
+    const nextRecents = appendLocalRecent(
+      state.localRecentExercises,
+      buildLocalRecentEntry(state, score)
+    );
 
     set({
       currentScore: score,
@@ -612,6 +743,7 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
       countInBeat: null,
       cursor: null,
       sharedScoreBanner: { active: false, source: null },
+      localRecentExercises: nextRecents,
       challengePhase: state.challengeMode ? 'studying' : 'idle',
       studyRemainingSec: state.studyDurationSec,
     });
@@ -782,6 +914,27 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
       sharedScoreBanner: { active: false, source: null },
     }),
 
+  openHome: () =>
+    set({
+      view: 'home',
+      playbackStatus: 'idle',
+      countInBeat: null,
+      cursor: null,
+      challengePhase: 'idle',
+      sharedScoreBanner: { active: false, source: null },
+    }),
+
+  openWizard: (step) =>
+    set({
+      view: 'wizard',
+      wizardStep: step ?? 'instrument',
+      playbackStatus: 'idle',
+      countInBeat: null,
+      cursor: null,
+      challengePhase: 'idle',
+      sharedScoreBanner: { active: false, source: null },
+    }),
+
   backToWizard: (step) =>
     set((state) => ({
       view: 'wizard',
@@ -792,6 +945,10 @@ export const usePracticeStore = create<PracticeState>((set, get) => ({
       challengePhase: 'idle',
       sharedScoreBanner: { active: false, source: null },
     })),
+
+  hydrateLocalRecentExercises: () => {
+    set({ localRecentExercises: loadLocalRecentExercises() });
+  },
 
   setBpm: (bpm) => {
     const next = clampBpm(bpm);

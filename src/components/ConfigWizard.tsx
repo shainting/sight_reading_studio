@@ -124,6 +124,7 @@ export function ConfigWizard() {
     setMinorModePreference,
     startPractice,
     setChallengeMode,
+    openHome,
   } = usePracticeStore();
 
   const currentVocalPart: VocalPartId = config.vocalPart ?? 'soprano';
@@ -216,14 +217,15 @@ export function ConfigWizard() {
         className="sticky top-0 z-30 border-b border-slate-200 bg-white shadow-xs"
       >
         <div className="mx-auto flex w-full max-w-7xl items-stretch">
-          {/* 品牌識別標誌 */}
+          {/* 品牌識別標誌（點擊返回視奏練習首頁主控台） */}
           <button
             type="button"
+            data-testid="wizard-back-home-btn"
             onClick={() => {
               setInstrumentCategoryView(null);
-              setWizardStep('instrument');
+              openHome();
             }}
-            title="回到起始步驟"
+            title="返回視奏練習首頁"
             className="flex shrink-0 items-center justify-center border-r border-slate-100 px-4 py-3 transition-colors hover:bg-slate-50"
           >
             <span className="rounded-md bg-indigo-600 px-2 py-1 font-mono text-xs font-black tracking-wider text-white">
