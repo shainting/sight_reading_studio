@@ -12,7 +12,6 @@ import {
   Bookmark,
   BookmarkPlus,
   Check,
-  Cloud,
   Loader2,
   Trash2,
   X,
@@ -115,7 +114,7 @@ function formatPresetMeta(rawConfig: unknown): string {
 }
 
 export function SavedPresetsBar() {
-  const { user, openAuthModal } = useAuth();
+  const { user } = useAuth();
   const applySavedPreset = usePracticeStore((s) => s.applySavedPreset);
 
   const [presets, setPresets] = useState<SavedPresetRecord[]>([]);
@@ -196,35 +195,16 @@ export function SavedPresetsBar() {
     }
   };
 
-  // 未登入訪客：極簡低調引導列，不干擾設定精靈
+  // 未登入訪客不顯示任何提示條，維持設定精靈清爽版面
   if (!user) {
-    return (
-      <div
-        data-testid="saved-presets-guest-bar"
-        className="mx-auto mb-6 flex w-full max-w-2xl flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white/80 px-4 py-2.5 text-xs text-slate-600 shadow-2xs"
-      >
-        <div className="flex items-center gap-2">
-          <Cloud className="h-4 w-4 shrink-0 text-indigo-500" />
-          <span>
-            登入後可儲存常用設定組（如「高音譜表 F 大調 Level 3」）並自動同步練習紀錄。
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={() => openAuthModal('登入後即可儲存常用設定組並跨裝置一鍵套用')}
-          className="shrink-0 font-bold text-indigo-600 transition-colors hover:text-indigo-800"
-        >
-          立即登入 →
-        </button>
-      </div>
-    );
+    return null;
   }
 
   return (
     <section
       data-testid="saved-presets-bar"
       aria-label="常用設定組"
-      className="mx-auto mb-6 w-full max-w-2xl rounded-xl border border-slate-200 bg-white p-4 shadow-2xs"
+      className="w-full rounded-xl border border-slate-200 bg-white p-4 shadow-2xs"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">

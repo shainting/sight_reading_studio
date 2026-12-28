@@ -381,9 +381,7 @@ export function ConfigWizard() {
       </nav>
 
       {/* 主內容區（專注呈現當前步驟，清爽留白） */}
-      <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-between px-4 py-6 sm:px-6 sm:py-10">
-        {/* 常用設定組（已登入顯示快速套用與儲存；訪客呈現低調登入提示） */}
-        <SavedPresetsBar />
+      <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 py-8 sm:px-6 sm:py-12">
         {/* ==================== 步驟 1：樂器選擇 ==================== */}
         {wizardStep === 'instrument' && (
           <div className="mx-auto flex w-full max-w-2xl flex-col">
@@ -1206,6 +1204,9 @@ export function ConfigWizard() {
                 />
               </div>
             </div>
+
+            {/* 已登入使用者可於此儲存或套用常用設定組（未登入不顯示） */}
+            <SavedPresetsBar />
 
             <div className="mt-4 flex justify-center">
               <button
