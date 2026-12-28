@@ -65,6 +65,32 @@ describe('shareCodec 題目分享編解碼器', () => {
     expect(scoreB).toEqual(scoreA);
   });
 
+  it('由數值型 seed（GeneratedScore.seed）產生分享連結後另開解碼，必須 100% 重現相同 seed 與譜面音符', () => {
+    // 模擬真實流程：Store 以數值 seed 生成樂譜 -> 按「分享」轉為網址 -> 另開頁面解碼重繪
+    const originalScore = generateScore({
+      instrument: 'cello',
+      level: 3,
+      timeSignature: '4/4',
+      keySignature: 'C',
+      mode: 'major',
+      measureCount: 4,
+      seed: 1584603502,
+    });
+
+    const shareUrl = buildShareUrl(
+      'http://localhost:3000/',
+      buildShareParamsFromScore(originalScore, { bpm: 60 })
+    );
+    const decoded = decodeShareParams(shareUrl);
+
+    expect(decoded).not.toBeNull();
+    expect(decoded!.normalizedSeed).toBe(originalScore.seed);
+
+    const reopenedScore = generateScore(decoded!.scoreConfig);
+    expect(reopenedScore.seed).toBe(originalScore.seed);
+    expect(reopenedScore.measures).toEqual(originalScore.measures);
+  });
+
   it('支援 SATB 聚焦聲部與歷史重練來源標記往返編解碼', () => {
     const score = generateScore({
       instrument: 'vocal_satb',
