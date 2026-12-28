@@ -47,6 +47,8 @@ import {
 } from '@/store/usePracticeStore';
 import { getScoreAudioPlayer } from '@/engine/audioPlayer';
 import { LevelPreviewPanel } from './LevelPreviewPanel';
+import { AccountMenu } from './AccountMenu';
+import { SavedPresetsBar } from './SavedPresetsBar';
 
 type InstrumentCategory = 'keyboard' | 'strings' | 'voice';
 
@@ -122,6 +124,7 @@ export function ConfigWizard() {
     setMinorModePreference,
     startPractice,
     setChallengeMode,
+    openHome,
   } = usePracticeStore();
 
   const currentVocalPart: VocalPartId = config.vocalPart ?? 'soprano';
@@ -214,14 +217,15 @@ export function ConfigWizard() {
         className="sticky top-0 z-30 border-b border-slate-200 bg-white shadow-xs"
       >
         <div className="mx-auto flex w-full max-w-7xl items-stretch">
-          {/* 品牌識別標誌 */}
+          {/* 品牌識別標誌（點擊返回視奏練習首頁主控台） */}
           <button
             type="button"
+            data-testid="wizard-back-home-btn"
             onClick={() => {
               setInstrumentCategoryView(null);
-              setWizardStep('instrument');
+              openHome();
             }}
-            title="回到起始步驟"
+            title="返回視奏練習首頁"
             className="flex shrink-0 items-center justify-center border-r border-slate-100 px-4 py-3 transition-colors hover:bg-slate-50"
           >
             <span className="rounded-md bg-indigo-600 px-2 py-1 font-mono text-xs font-black tracking-wider text-white">
@@ -351,14 +355,14 @@ export function ConfigWizard() {
             </button>
           </div>
 
-          {/* 最右側快捷進入模式／開始按鈕 */}
+          {/* 最右側快捷進入模式／開始按鈕與選配帳號狀態區 */}
           <button
             type="button"
             data-testid="wizard-quick-start"
             onClick={handleQuickStartArrow}
             title={wizardStep === 'mode' ? '立即開始練習' : '前往選擇練習模式'}
             aria-label={wizardStep === 'mode' ? '立即開始練習' : '前往選擇練習模式'}
-            className={`relative flex shrink-0 items-center justify-center border-l border-slate-100 px-5 transition-colors ${
+            className={`relative flex shrink-0 items-center justify-center border-l border-slate-100 px-4 transition-colors sm:px-5 ${
               wizardStep === 'mode'
                 ? 'bg-indigo-50 text-indigo-700'
                 : 'bg-white text-indigo-900 hover:bg-indigo-50 hover:text-indigo-700'
@@ -369,23 +373,50 @@ export function ConfigWizard() {
             )}
             <Play className="h-4 w-4 fill-current" />
           </button>
+
+          <div className="flex shrink-0 items-center border-l border-slate-100 px-2.5 sm:px-3.5">
+            <AccountMenu />
+          </div>
         </div>
       </nav>
 
       {/* 主內容區（專注呈現當前步驟，清爽留白） */}
-      <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-between px-4 py-8 sm:px-6 sm:py-12">
+      <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col px-4 py-8 sm:px-6 sm:py-12">
         {/* ==================== 步驟 1：樂器選擇 ==================== */}
         {wizardStep === 'instrument' && (
           <div className="mx-auto flex w-full max-w-2xl flex-col">
-            <div className="mb-5 flex items-center gap-2.5">
-              <Music className="h-5 w-5 text-slate-500" />
-              <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
-                {instrumentCategoryView === null
-                  ? '選擇樂器分類'
-                  : instrumentCategoryView === 'strings'
-                    ? '選擇弦樂器'
-                    : '選擇人聲聲部 / 合唱'}
-              </h1>
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <Music className="h-5 w-5 text-slate-500" />
+                <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
+                  {instrumentCategoryView === null
+                    ? '選擇樂器分類'
+                    : instrumentCategoryView === 'strings'
+                      ? '選擇弦樂器'
+                      : '選擇人聲聲部 / 合唱'}
+                </h1>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {instrumentCategoryView !== null && (
+                  <button
+                    type="button"
+                    onClick={() => setInstrumentCategoryView(null)}
+                    className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 shadow-xs transition-colors hover:bg-slate-50 sm:text-sm"
+                  >
+                    <ChevronLeft className="h-4 w-4" />
+                    樂器分類
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-testid="wizard-next-btn"
+                  onClick={() => setWizardStep('level')}
+                  className="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-indigo-700 sm:text-sm"
+                >
+                  下一步
+                </button>
+              </div>
             </div>
 
             {instrumentCategoryView === null ? (
@@ -675,47 +706,39 @@ export function ConfigWizard() {
                 </div>
               </div>
             )}
-
-            {/* 底部按鈕：子分類時並列 `< 樂器分類` 與 `下一步`，總覽時顯示 `下一步` */}
-            <div className="mt-10 flex justify-center gap-3">
-              {instrumentCategoryView !== null && (
-                <button
-                  type="button"
-                  onClick={() => setInstrumentCategoryView(null)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 shadow-xs transition-colors hover:bg-slate-50"
-                >
-                  <ChevronLeft className="h-4 w-4" />
-                  樂器分類
-                </button>
-              )}
-              <button
-                type="button"
-                data-testid="wizard-next-btn"
-                onClick={() => setWizardStep('level')}
-                className="min-w-[180px] rounded-lg bg-indigo-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-indigo-700"
-              >
-                下一步
-              </button>
-            </div>
           </div>
         )}
 
         {/* ==================== 步驟 2：等級選擇（1 ～ 8 方形按鈕 + 右側 VexFlow 預覽） ==================== */}
         {wizardStep === 'level' && (
           <div className="flex w-full flex-col">
-            <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,320px)_1fr]">
-              {/* 左側：等級方塊選擇器 */}
+            {/* 頂部跨欄標題列：左「選擇等級」｜右「下一步」按鈕（使右側等級詳情面板自然下移對齊） */}
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
               <div>
-                <div className="mb-1.5 flex items-center gap-2">
+                <div className="flex items-center gap-2">
                   <SlidersHorizontal className="h-5 w-5 text-slate-500" />
                   <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
                     選擇等級
                   </h1>
                 </div>
-                <p className="mb-5 text-xs font-semibold text-slate-500">
+                <p className="mt-1 text-xs font-semibold text-slate-500">
                   SightRead Studio 分級（點選或移至數字即時預覽）
                 </p>
+              </div>
 
+              <button
+                type="button"
+                data-testid="wizard-next-btn"
+                onClick={() => setWizardStep('time')}
+                className="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-indigo-700 sm:text-sm"
+              >
+                下一步
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 items-start gap-8 lg:grid-cols-[minmax(0,320px)_1fr]">
+              {/* 左側：等級方塊選擇器 */}
+              <div>
                 <div className="grid max-w-[320px] grid-cols-4 gap-2.5 sm:max-w-[520px] sm:grid-cols-8 sm:gap-2 lg:max-w-[320px] lg:grid-cols-4 lg:gap-3">
                   {DIFFICULTY_LEVELS.map((lvl) => {
                     const selected = config.level === lvl;
@@ -754,31 +777,31 @@ export function ConfigWizard() {
                 level={previewLevel}
               />
             </div>
-
-            <div className="mt-10 flex justify-center">
-              <button
-                type="button"
-                data-testid="wizard-next-btn"
-                onClick={() => setWizardStep('time')}
-                className="min-w-[200px] rounded-lg bg-indigo-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-indigo-700"
-              >
-                下一步
-              </button>
-            </div>
           </div>
         )}
 
         {/* ==================== 步驟 3：拍號選擇（含 Multi-Select ON/OFF） ==================== */}
         {wizardStep === 'time' && (
           <div className="mx-auto flex w-full max-w-xl flex-col">
-            <div className="mb-5 flex items-center gap-2.5">
-              <span className="flex flex-col items-center font-serif text-sm leading-none font-bold text-slate-600">
-                <span>4</span>
-                <span>4</span>
-              </span>
-              <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
-                選擇拍號
-              </h1>
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="flex flex-col items-center font-serif text-sm leading-none font-bold text-slate-600">
+                  <span>4</span>
+                  <span>4</span>
+                </span>
+                <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
+                  選擇拍號
+                </h1>
+              </div>
+
+              <button
+                type="button"
+                data-testid="wizard-next-btn"
+                onClick={() => setWizardStep('key')}
+                className="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-indigo-700 sm:text-sm"
+              >
+                下一步
+              </button>
             </div>
 
             {/* Multi-Select 開關列（比照影片 ON / OFF 樣式） */}
@@ -879,28 +902,28 @@ export function ConfigWizard() {
                 <div className="hidden bg-slate-200/70 sm:block" />
               </div>
             </div>
-
-            <div className="mt-10 flex justify-center">
-              <button
-                type="button"
-                data-testid="wizard-next-btn"
-                onClick={() => setWizardStep('key')}
-                className="min-w-[200px] rounded-lg bg-indigo-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-indigo-700"
-              >
-                下一步
-              </button>
-            </div>
           </div>
         )}
 
         {/* ==================== 步驟 4：調號選擇（Suggested / All / Major / Minor + Multi-Select） ==================== */}
         {wizardStep === 'key' && (
           <div className="mx-auto flex w-full max-w-2xl flex-col">
-            <div className="mb-5 flex items-center gap-2.5">
-              <span className="font-serif text-base font-bold text-slate-500">♯♭</span>
-              <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
-                選擇調號
-              </h1>
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <span className="font-serif text-base font-bold text-slate-500">♯♭</span>
+                <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
+                  選擇調號
+                </h1>
+              </div>
+
+              <button
+                type="button"
+                data-testid="wizard-next-btn"
+                onClick={() => setWizardStep('mode')}
+                className="rounded-lg bg-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-indigo-700 sm:text-sm"
+              >
+                下一步
+              </button>
             </div>
 
             {/* Multi-Select 開關列 */}
@@ -1068,17 +1091,6 @@ export function ConfigWizard() {
                 ))}
               </div>
             </div>
-
-            <div className="mt-10 flex justify-center">
-              <button
-                type="button"
-                data-testid="wizard-next-btn"
-                onClick={() => setWizardStep('mode')}
-                className="min-w-[200px] rounded-lg bg-indigo-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-indigo-700"
-              >
-                下一步
-              </button>
-            </div>
           </div>
         )}
 
@@ -1086,9 +1098,20 @@ export function ConfigWizard() {
         {wizardStep === 'mode' && (
           <div className="mx-auto flex w-full max-w-2xl flex-col gap-6">
             <div>
-              <h1 className="mb-5 text-xl font-extrabold tracking-tight text-slate-900">
-                選擇練習模式
-              </h1>
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+                <h1 className="text-xl font-extrabold tracking-tight text-slate-900">
+                  選擇練習模式
+                </h1>
+                <button
+                  type="button"
+                  data-testid="wizard-start-btn"
+                  onClick={() => void handleLaunchPractice(challengeMode)}
+                  className="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-sm transition-colors hover:bg-indigo-700 sm:text-sm"
+                >
+                  <Play className="h-4 w-4 fill-current" />
+                  <span>開始練習</span>
+                </button>
+              </div>
 
               <div className="overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
                 <div className="grid grid-cols-1 divide-y divide-slate-200 sm:grid-cols-2 sm:divide-x sm:divide-y-0">
@@ -1197,17 +1220,8 @@ export function ConfigWizard() {
               </div>
             </div>
 
-            <div className="mt-4 flex justify-center">
-              <button
-                type="button"
-                data-testid="wizard-start-btn"
-                onClick={() => void handleLaunchPractice(challengeMode)}
-                className="inline-flex min-w-[200px] items-center justify-center gap-2 rounded-lg bg-indigo-600 px-6 py-2.5 text-sm font-bold text-white shadow-sm transition-colors hover:bg-indigo-700"
-              >
-                <Play className="h-4 w-4 fill-current" />
-                <span>開始練習</span>
-              </button>
-            </div>
+            {/* 已登入使用者可於此儲存或套用常用設定組（未登入不顯示） */}
+            <SavedPresetsBar />
           </div>
         )}
       </div>

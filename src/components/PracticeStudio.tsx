@@ -16,12 +16,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  ArrowRight,
   CheckCircle2,
-  Headphones,
   Keyboard,
-  Mic,
+  Link2,
   Music2,
-  VolumeX,
   X,
 } from 'lucide-react';
 import type { ScoreEvent, VocalPartId, VoiceId } from '@/engine/types';
@@ -29,8 +28,16 @@ import { formatAccidentalGlyph, VOCAL_PARTS } from '@/engine/musicTheory';
 import { getScoreAudioPlayer } from '@/engine/audioPlayer';
 import { assessPerformance } from '@/engine/assessmentEngine';
 import { estimateGlobalLatency } from '@/engine/latencyAlignment';
-import type { AssessmentStrictness } from '@/engine/assessmentTypes';
 import type { PitchFrame } from '@/engine/pitchDetection';
+import {
+  buildShareParamsFromScore,
+  buildShareUrl,
+  EXERCISE_CONFIG_SCHEMA_VERSION,
+  type ExerciseConfigSnapshot,
+} from '@/engine/shareCodec';
+import { summarizeAssessmentMetrics } from '@/engine/statsCalculator';
+import { upsertPracticeSession } from '@/lib/supabase/practiceRepo';
+import { useAuth } from './AuthProvider';
 import {
   detectInAppBrowser,
   isSecureMicrophoneContext,
@@ -69,10 +76,33 @@ import {
 import {
   AssessmentSummaryPanel,
   type AssessmentResultViewMode,
+  type CloudSyncState,
 } from './AssessmentSummaryPanel';
 import { AssessmentPianoRollView } from './AssessmentPianoRollView';
 
 const HEADPHONE_TIP_STORAGE_KEY = 'sightread-studio:headphone-tip-dismissed';
+
+function createAttemptUuid(): string {
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
+    return crypto.randomUUID();
+  }
+  // 備援 UUID v4 生成（相容極少數不支援 randomUUID 的舊環境）
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === 'x' ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+function clearShareQueryFromBrowserUrl(): void {
+  if (typeof window === 'undefined') return;
+  if (window.location.search.includes('s=')) {
+    window.history.replaceState(null, '', window.location.pathname);
+  }
+}
 
 interface RecordedAudioBufferSnapshot {
   pcm: Float32Array;
@@ -81,6 +111,7 @@ interface RecordedAudioBufferSnapshot {
 }
 
 export function PracticeStudio() {
+  const { user } = useAuth();
   const {
     currentScore,
     bpm,
@@ -91,6 +122,9 @@ export function PracticeStudio() {
     showHarmonyHints,
     disappearingMeasures,
     satbMixer,
+    assessmentStrictness,
+    octaveTolerance,
+    sharedScoreBanner,
     challengeMode,
     challengePhase,
     studyDurationSec,
@@ -98,8 +132,11 @@ export function PracticeStudio() {
     playbackStatus,
     cursor,
     generateNextScore,
+    dismissSharedScoreBanner,
     backToWizard,
     setBpm,
+    setAssessmentStrictness,
+    setOctaveTolerance,
     setPitchSoundEnabled,
     setMetronomeEnabled,
     setSubdivideMetronomeBeat,
@@ -132,11 +169,20 @@ export function PracticeStudio() {
   const previewTimerRef = useRef<number | null>(null);
   const tunerTimerRef = useRef<number | null>(null);
   const seedAlertTimerRef = useRef<number | null>(null);
+  const shareToastTimerRef = useRef<number | null>(null);
+
+  // 防重複自動存檔 refs：每次完成新錄音分析才核發唯一 attemptId（切換嚴格度時重用同一 id 執行 UPDATE）
+  const activeAttemptIdRef = useRef<string | null>(null);
+  const lastSyncedSignatureRef = useRef<string | null>(null);
+  const cloudSaveTimerRef = useRef<number | null>(null);
+  const cloudSaveSeqRef = useRef<number>(0);
 
   const [previewedEventId, setPreviewedEventId] = useState<string | null>(null);
   const [pitchToast, setPitchToast] = useState<string | null>(null);
   const [seedAlert, setSeedAlert] = useState<{ seed: number } | null>(null);
+  const [shareToast, setShareToast] = useState<string | null>(null);
   const [recorderAlert, setRecorderAlert] = useState<string | null>(null);
+  const [cloudSyncState, setCloudSyncState] = useState<CloudSyncState>('idle');
   const [isTunerPlaying, setIsTunerPlaying] = useState<boolean>(false);
   const [isStandaloneMetronomePlaying, setIsStandaloneMetronomePlaying] =
     useState<boolean>(false);
@@ -171,10 +217,7 @@ export function PracticeStudio() {
   );
   const [hasRecordedAudio, setHasRecordedAudio] = useState<boolean>(false);
 
-  // 結果頁即時純函式重算參數（切換時不重跑 Worker）
-  const [assessmentStrictness, setAssessmentStrictness] =
-    useState<AssessmentStrictness>('moderate');
-  const [octaveTolerance, setOctaveTolerance] = useState<boolean>(true);
+  // 結果頁延遲微調參數（嚴格度與八度等效已抽入 usePracticeStore 供跨題目與預設組共用）
   const [autoCalibrateLatency, setAutoCalibrateLatency] =
     useState<boolean>(true);
   const [manualLatencyMs, setManualLatencyMs] = useState<number>(0);
@@ -312,6 +355,13 @@ export function PracticeStudio() {
     recordingSessionActiveRef.current = false;
     naturalEndAudioTimeRef.current = null;
     recordingTimelineRef.current = null;
+    activeAttemptIdRef.current = null;
+    lastSyncedSignatureRef.current = null;
+    cloudSaveSeqRef.current += 1;
+    if (cloudSaveTimerRef.current !== null) {
+      window.clearTimeout(cloudSaveTimerRef.current);
+      cloudSaveTimerRef.current = null;
+    }
 
     stopRmsPolling();
     stopRecordingPlayback();
@@ -329,6 +379,7 @@ export function PracticeStudio() {
     setRecordedSampleRate(null);
     setAnalysisProgress(0);
     setAnalysisStage('converting');
+    setCloudSyncState('idle');
   }, [
     stopRmsPolling,
     stopRecordingPlayback,
@@ -345,7 +396,7 @@ export function PracticeStudio() {
       if (recorded.pcm.length === 0) {
         recordedAudioRef.current = null;
         setHasRecordedAudio(false);
-        setAssessmentState('ready');
+        setAssessmentState('idle');
         setRecorderAlert('未擷取到有效音訊資料，請確認麥克風收音音量後重試。');
         return;
       }
@@ -408,13 +459,18 @@ export function PracticeStudio() {
 
           const detectedSec = estimateGlobalLatency(timeline.notes, data.frames, {
             autoCalibrateLatency: true,
-            octaveTolerance: true,
+            octaveTolerance: usePracticeStore.getState().octaveTolerance,
           });
           const detectedMs = Math.round(detectedSec * 1000);
+
+          // 為本次完成的錄音分析核發唯一 attemptId（於結果頁切換嚴格度時重用此 id 執行 UPDATE）
+          activeAttemptIdRef.current = createAttemptUuid();
+          lastSyncedSignatureRef.current = null;
 
           setPitchFrames(data.frames);
           setAutoCalibrateLatency(true);
           setManualLatencyMs(detectedMs);
+          setCloudSyncState('idle');
 
           preparingTimerRef.current = window.setTimeout(() => {
             preparingTimerRef.current = null;
@@ -478,8 +534,8 @@ export function PracticeStudio() {
 
       if (!recorder.hasReachedScoreStart()) {
         recorder.abort();
-        setAssessmentState('ready');
-        setRecorderAlert('已於預備拍期間停止錄音，可重新點擊開始錄音評分。');
+        setAssessmentState('idle');
+        setRecorderAlert('已於預備拍期間停止錄音，可重新點擊「視唱評分」開始。');
         return;
       }
 
@@ -487,7 +543,7 @@ export function PracticeStudio() {
       if (timeline) {
         runPitchAnalysisInWorker(recorded, timeline);
       } else {
-        setAssessmentState('ready');
+        setAssessmentState('idle');
       }
     },
     [
@@ -590,6 +646,112 @@ export function PracticeStudio() {
     playerRef.current?.setBpm(bpm);
   }, [bpm]);
 
+  // 2c. 已登入使用者視唱評分自動同步（防重複寫入：同一次錄音使用唯一 attemptId 進行 UPSERT／UPDATE）
+  useEffect(() => {
+    if (
+      !user ||
+      assessmentState !== 'results' ||
+      !assessmentResult ||
+      !currentScore ||
+      !activeTimeline ||
+      !activeAttemptIdRef.current
+    ) {
+      return;
+    }
+
+    const attemptId = activeAttemptIdRef.current;
+    const metrics = summarizeAssessmentMetrics(assessmentResult);
+    const syncSignature = [
+      attemptId,
+      assessmentResult.strictness,
+      octaveTolerance ? '1' : '0',
+      metrics.estimatedLatencyMs,
+      assessmentResult.scorePercent,
+    ].join('|');
+
+    if (syncSignature === lastSyncedSignatureRef.current) {
+      return;
+    }
+
+    const isFirstWriteForAttempt = lastSyncedSignatureRef.current === null;
+    const delayMs = isFirstWriteForAttempt ? 0 : 350;
+
+    if (cloudSaveTimerRef.current !== null) {
+      window.clearTimeout(cloudSaveTimerRef.current);
+      cloudSaveTimerRef.current = null;
+    }
+
+    const st = usePracticeStore.getState();
+    const exerciseConfig: ExerciseConfigSnapshot = {
+      schemaVersion: EXERCISE_CONFIG_SCHEMA_VERSION,
+      instrument: currentScore.config.instrument,
+      vocalPart: currentScore.config.vocalPart ?? 'soprano',
+      tenorClef: currentScore.config.tenorClef ?? 'bass',
+      level: currentScore.config.level,
+      timeSignature: currentScore.config.timeSignature,
+      keySignature: currentScore.resolvedKey,
+      mode: currentScore.resolvedMode,
+      measureCount: currentScore.config.measureCount,
+      bpm: activeTimeline.bpm,
+      noteAnnotation: st.noteAnnotation,
+      pitchSoundEnabled: st.pitchSoundEnabled,
+      metronomeEnabled: st.metronomeEnabled,
+      subdivideMetronomeBeat: st.subdivideMetronomeBeat,
+      countInEnabled: st.countInEnabled,
+      cursorMode: st.cursorMode,
+      tunerHintType: st.tunerHintType,
+      octaveTolerance,
+      strictness: assessmentResult.strictness,
+      satbFocusedPart: currentScore.isSatb ? st.satbMixer.focusedPart : null,
+      challengeMode: st.challengeMode,
+    };
+
+    const seq = (cloudSaveSeqRef.current += 1);
+    const userId = user.id;
+
+    cloudSaveTimerRef.current = window.setTimeout(() => {
+      cloudSaveTimerRef.current = null;
+      if (seq !== cloudSaveSeqRef.current) return;
+      setCloudSyncState('saving');
+
+      void upsertPracticeSession({
+        id: attemptId,
+        userId,
+        mode: 'assessment',
+        seed: String(currentScore.seed),
+        exerciseConfig,
+        scorePercent: assessmentResult.scorePercent,
+        strictness: assessmentResult.strictness,
+        counts: assessmentResult.counts,
+        avgPitchErrorCents: metrics.avgPitchErrorCents,
+        avgOnsetDeltaMs: metrics.avgOnsetDeltaMs,
+        estimatedLatencyMs: metrics.estimatedLatencyMs,
+      }).then((res) => {
+        if (seq !== cloudSaveSeqRef.current) return;
+        if (res.error) {
+          setCloudSyncState('error');
+        } else {
+          lastSyncedSignatureRef.current = syncSignature;
+          setCloudSyncState('saved');
+        }
+      });
+    }, delayMs);
+
+    return () => {
+      if (cloudSaveTimerRef.current !== null) {
+        window.clearTimeout(cloudSaveTimerRef.current);
+        cloudSaveTimerRef.current = null;
+      }
+    };
+  }, [
+    user,
+    assessmentState,
+    assessmentResult,
+    currentScore,
+    activeTimeline,
+    octaveTolerance,
+  ]);
+
   // 3. 視奏挑戰模式倒數讀譜計時器
   useEffect(() => {
     if (!challengeMode || challengePhase !== 'studying' || !currentScore) {
@@ -617,35 +779,28 @@ export function PracticeStudio() {
     setStudyRemainingSec,
   ]);
 
-  // 動作：切換「視唱評分模式（Auto-Assessment）」
-  const handleToggleAssessmentMode = useCallback(() => {
-    if (assessmentState === 'analyzing') return;
-
-    if (assessmentState === 'idle') {
-      // 同步喚醒行動端 AudioContext（使用者點擊手勢內）
-      void playerRef.current?.unlockAudioSync();
-      stopRecordingPlayback();
-      setRecorderAlert(null);
-      setResultViewMode('score');
-      setInAppBrowserName(detectInAppBrowser());
-      setIsInsecureHttpEnv(!isSecureMicrophoneContext());
-      try {
-        setShowHeadphoneTip(
-          window.localStorage.getItem(HEADPHONE_TIP_STORAGE_KEY) !== '1'
-        );
-      } catch {
-        setShowHeadphoneTip(true);
-      }
-      setAssessmentState('ready');
-      return;
+  // 動作：展開「視唱評分選項」下拉選單時檢查環境警示與首次耳機提示
+  const handleOpenAssessmentOptions = useCallback(() => {
+    setInAppBrowserName(detectInAppBrowser());
+    setIsInsecureHttpEnv(!isSecureMicrophoneContext());
+    try {
+      setShowHeadphoneTip(
+        window.localStorage.getItem(HEADPHONE_TIP_STORAGE_KEY) !== '1'
+      );
+    } catch {
+      setShowHeadphoneTip(true);
     }
+  }, []);
 
-    // 退出評分模式並釋放所有音訊／評分資源
+  // 動作：退出視唱評分模式並清除結果與音訊緩衝
+  const handleExitAssessmentMode = useCallback(() => {
+    if (assessmentState === 'analyzing') return;
     playerRef.current?.stop();
     releaseAssessmentAudioResources();
     setRecorderAlert(null);
+    setResultViewMode('score');
     setAssessmentState('idle');
-  }, [assessmentState, stopRecordingPlayback, releaseAssessmentAudioResources]);
+  }, [assessmentState, releaseAssessmentAudioResources]);
 
   // 動作：開始錄音評分（ready → count_in / recording）
   const handleStartAssessmentRecording = useCallback(async () => {
@@ -680,7 +835,7 @@ export function PracticeStudio() {
           ? error.message
           : '無法存取麥克風，請確認瀏覽器權限與裝置設定。';
       setRecorderAlert(message);
-      setAssessmentState('ready');
+      setAssessmentState('idle');
       return;
     }
 
@@ -726,7 +881,7 @@ export function PracticeStudio() {
       await player.play();
     } catch (error) {
       releaseAssessmentAudioResources();
-      setAssessmentState('ready');
+      setAssessmentState('idle');
       const message =
         error instanceof Error
           ? `啟動錄音播放失敗：${error.message}`
@@ -753,11 +908,11 @@ export function PracticeStudio() {
     }
   }, [finalizeRecordingSession]);
 
-  // 動作：錄音中取消本次錄音（不進入分析，退回 ready）
+  // 動作：錄音中取消本次錄音（不進入分析，回到一般待機狀態）
   const handleCancelAssessmentRecording = useCallback(() => {
     playerRef.current?.stop();
     releaseAssessmentAudioResources();
-    setAssessmentState('ready');
+    setAssessmentState('idle');
     setRecorderAlert(null);
   }, [releaseAssessmentAudioResources]);
 
@@ -863,14 +1018,14 @@ export function PracticeStudio() {
     [isPlayingRecording, stopRecordingPlayback]
   );
 
-  // 結果頁動作：重試同一題（保留相同 seed 與樂譜，清空錄音與評分並回到 ready）
+  // 結果頁動作：重試同一題（保留相同 seed 與樂譜，清空舊評分並立即開始新一輪錄音評分）
   const handleTryAgainSameScore = useCallback(() => {
     playerRef.current?.stop();
     releaseAssessmentAudioResources();
     setRecorderAlert(null);
     setResultViewMode('score');
-    setAssessmentState('ready');
-  }, [releaseAssessmentAudioResources]);
+    void handleStartAssessmentRecording();
+  }, [releaseAssessmentAudioResources, handleStartAssessmentRecording]);
 
   // 動作：一般播放／停止切換（不破壞原一般模式與 Space 快捷鍵）
   const handleTogglePlay = useCallback(async () => {
@@ -919,13 +1074,13 @@ export function PracticeStudio() {
     stopRecordingPlayback,
   ]);
 
-  // 動作：下一題（清空評分狀態與音訊緩衝並生成新樂譜；評分模式下停留在 ready 方便連續練習）
+  // 動作：下一題（清空評分狀態與音訊緩衝並生成新樂譜）
   const handleNextScore = useCallback(async () => {
-    const stayInAssessmentReady = assessmentState !== 'idle';
+    clearShareQueryFromBrowserUrl();
     releaseAssessmentAudioResources();
     setRecorderAlert(null);
     setResultViewMode('score');
-    setAssessmentState(stayInAssessmentReady ? 'ready' : 'idle');
+    setAssessmentState('idle');
     playerRef.current?.stop();
     try {
       await playerRef.current?.ensureAudioUnlocked();
@@ -933,10 +1088,11 @@ export function PracticeStudio() {
       // 忽略瀏覽器政策限制
     }
     generateNextScore();
-  }, [assessmentState, generateNextScore, releaseAssessmentAudioResources]);
+  }, [generateNextScore, releaseAssessmentAudioResources]);
 
   const handleBackToWizard = useCallback(
     (step?: WizardStep) => {
+      clearShareQueryFromBrowserUrl();
       releaseAssessmentAudioResources();
       setAssessmentState('idle');
       setRecorderAlert(null);
@@ -1107,6 +1263,68 @@ export function PracticeStudio() {
     }, 3000);
   }, []);
 
+  // 分享本題（行動端優先呼叫 navigator.share，桌機端複製分享網址並顯示 Toast）
+  const handleShareScore = useCallback(async () => {
+    const st = usePracticeStore.getState();
+    if (!st.currentScore || typeof window === 'undefined') return;
+
+    const shareUrl = buildShareUrl(
+      `${window.location.origin}/`,
+      buildShareParamsFromScore(st.currentScore, {
+        bpm: st.bpm,
+        noteAnnotation: st.noteAnnotation,
+        octaveTolerance: st.octaveTolerance,
+        satbFocusedPart: st.satbMixer.focusedPart,
+      })
+    );
+
+    const isCoarseMobile =
+      navigator.maxTouchPoints > 0 &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(pointer: coarse)').matches;
+
+    if (isCoarseMobile && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `SightRead Studio 視奏題目（Level ${st.currentScore.config.level} · ${st.currentScore.displayTonalityLabel}）`,
+          text: `來挑戰這首 ${st.currentScore.config.timeSignature}、${st.currentScore.displayTonalityLabel} 的視奏練習題（Seed: ${st.currentScore.seed}）！`,
+          url: shareUrl,
+        });
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        // 其他錯誤則安全降級為複製剪貼簿
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+    } catch {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = shareUrl;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand('copy');
+        document.body.removeChild(textarea);
+      } catch {
+        // ignore
+      }
+    }
+
+    setShareToast('已複製題目分享連結，傳給朋友即可練同一首樂譜！');
+    if (shareToastTimerRef.current !== null) {
+      window.clearTimeout(shareToastTimerRef.current);
+    }
+    shareToastTimerRef.current = window.setTimeout(() => {
+      setShareToast(null);
+    }, 3200);
+  }, []);
+
   // 卸載時清理計時器
   useEffect(() => {
     return () => {
@@ -1118,6 +1336,12 @@ export function PracticeStudio() {
       }
       if (seedAlertTimerRef.current !== null) {
         window.clearTimeout(seedAlertTimerRef.current);
+      }
+      if (shareToastTimerRef.current !== null) {
+        window.clearTimeout(shareToastTimerRef.current);
+      }
+      if (cloudSaveTimerRef.current !== null) {
+        window.clearTimeout(cloudSaveTimerRef.current);
       }
     };
   }, []);
@@ -1188,12 +1412,27 @@ export function PracticeStudio() {
       {/* 全寬貼頂單層練習工具列 */}
       <PracticeToolbar
         onTogglePlay={() => void handleTogglePlay()}
-        onToggleAssessmentMode={handleToggleAssessmentMode}
+        onStartAssessmentRecording={() => void handleStartAssessmentRecording()}
+        onExitAssessmentMode={handleExitAssessmentMode}
         onStopAssessmentRecording={handleStopAssessmentRecording}
         onCancelAssessmentRecording={handleCancelAssessmentRecording}
+        onOpenAssessmentOptions={handleOpenAssessmentOptions}
+        muteMetronomeDuringRecord={muteMetronomeDuringRecord}
+        onToggleMuteMetronomeDuringRecord={() =>
+          setMuteMetronomeDuringRecord((prev) => !prev)
+        }
+        muteGuidePitchDuringRecord={muteGuidePitchDuringRecord}
+        onToggleMuteGuidePitchDuringRecord={() =>
+          setMuteGuidePitchDuringRecord((prev) => !prev)
+        }
+        showHeadphoneTip={showHeadphoneTip}
+        onDismissHeadphoneTip={handleDismissHeadphoneTip}
+        inAppBrowserName={inAppBrowserName}
+        isInsecureHttpEnv={isInsecureHttpEnv}
         onPlayTunerHint={() => void handlePlayTunerHint()}
         onNextScore={() => void handleNextScore()}
         onCopySeed={(seed) => void handleCopySeed(seed)}
+        onShareScore={() => void handleShareScore()}
         onBackToWizard={handleBackToWizard}
         onBpmChange={handleBpmChange}
         onTogglePitchSound={handleTogglePitchSound}
@@ -1213,8 +1452,31 @@ export function PracticeStudio() {
       {/* 全寬無框五線譜主畫布 */}
       <div className="relative flex w-full flex-1 flex-col">
         {/* 右上角浮動 Alert／提示區 */}
-        {(seedAlert || pitchToast || recorderAlert) && (
+        {(seedAlert || shareToast || pitchToast || recorderAlert) && (
           <div className="pointer-events-none absolute top-1.5 right-3 z-40 flex max-w-[calc(100vw-24px)] flex-col items-end gap-1.5 sm:right-5">
+            {shareToast && (
+              <div
+                role="status"
+                data-testid="share-copy-toast"
+                className="pointer-events-auto flex items-center gap-2.5 rounded-xl border border-indigo-200 bg-indigo-50/95 px-4 py-2.5 text-xs font-semibold text-indigo-950 shadow-md backdrop-blur-xs"
+              >
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-indigo-600" />
+                <span>{shareToast}</span>
+                <button
+                  type="button"
+                  aria-label="關閉分享提示"
+                  onClick={() => {
+                    if (shareToastTimerRef.current !== null) {
+                      window.clearTimeout(shareToastTimerRef.current);
+                    }
+                    setShareToast(null);
+                  }}
+                  className="ml-1 rounded-md p-0.5 text-indigo-700/70 transition-colors hover:bg-indigo-100 hover:text-indigo-950"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
             {recorderAlert && (
               <div
                 role="alert"
@@ -1292,123 +1554,51 @@ export function PracticeStudio() {
 
         {/* 主內容區 */}
         <div className="w-full flex-1 px-2 pt-0 pb-6 sm:px-6 sm:pb-10">
-          {/* 1. 評分準備面板（ready 狀態：首次耳機提示、收音防呆開關與「開始錄音評分」按鈕） */}
-          {assessmentState === 'ready' && (
-            <section
-              data-testid="assessment-ready-panel"
-              aria-label="視唱評分準備區"
-              className="mx-auto mb-3 w-full max-w-5xl rounded-2xl border border-indigo-200/90 bg-indigo-50/45 px-4 py-3 shadow-xs"
+          {/* 0. 已載入分享／歷史重練題目輕量橫幅 */}
+          {sharedScoreBanner.active && (
+            <div
+              role="status"
+              data-testid="shared-score-banner"
+              className="mx-auto mb-3 flex w-full max-w-5xl flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/80 px-4 py-2 text-xs text-indigo-950 shadow-2xs"
             >
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-3">
-                  <button
-                    type="button"
-                    data-testid="start-assessment-recording-button"
-                    onClick={() => void handleStartAssessmentRecording()}
-                    className="inline-flex items-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-xs font-bold text-white shadow-xs transition-all hover:bg-rose-700 active:scale-[0.98]"
-                  >
-                    <Mic className="h-4 w-4" />
-                    <span>開始錄音評分</span>
-                  </button>
-
-                  {/* 錄音時關閉節拍器聲音（僅保留視覺閃爍與游標） */}
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 select-none hover:bg-slate-50">
-                    <input
-                      type="checkbox"
-                      data-testid="mute-metronome-during-record-toggle"
-                      checked={muteMetronomeDuringRecord}
-                      onChange={(e) =>
-                        setMuteMetronomeDuringRecord(e.target.checked)
-                      }
-                      className="h-3.5 w-3.5 rounded accent-indigo-600"
-                    />
-                    <VolumeX className="h-3.5 w-3.5 text-slate-500" />
-                    <span>錄音時關閉節拍器聲音（僅保留視覺閃爍與游標）</span>
-                  </label>
-
-                  {/* 錄音時關閉示範音高，防止外放干擾音高分析 */}
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 select-none hover:bg-slate-50">
-                    <input
-                      type="checkbox"
-                      data-testid="mute-guide-pitch-during-record-toggle"
-                      checked={muteGuidePitchDuringRecord}
-                      onChange={(e) =>
-                        setMuteGuidePitchDuringRecord(e.target.checked)
-                      }
-                      className="h-3.5 w-3.5 rounded accent-indigo-600"
-                    />
-                    <span>錄音時靜音示範音高</span>
-                  </label>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={handleToggleAssessmentMode}
-                  className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold text-slate-500 transition-colors hover:bg-white hover:text-slate-800"
-                >
-                  <X className="h-3.5 w-3.5" />
-                  <span>退出評分模式</span>
-                </button>
+              <div className="flex items-center gap-2">
+                <Link2 className="h-4 w-4 shrink-0 text-indigo-600" />
+                <span className="font-semibold">
+                  {sharedScoreBanner.source === 'history'
+                    ? '已載入歷史練習題目'
+                    : '已載入分享題目'}
+                </span>
+                <span className="rounded bg-white/90 px-1.5 py-0.5 font-mono text-[11px] font-bold text-indigo-700 ring-1 ring-indigo-200">
+                  Seed {currentScore.seed}
+                </span>
               </div>
 
-              {/* 內建 WebView / 非 HTTPS 環境提前警示 */}
-              {inAppBrowserName && (
-                <div
-                  role="alert"
-                  data-testid="in-app-browser-warning"
-                  className="mt-2.5 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50/95 px-3 py-2 text-xs text-rose-900"
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="shared-banner-new-score-btn"
+                  onClick={() => void handleNextScore()}
+                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1 text-xs font-bold text-white transition-colors hover:bg-indigo-700"
                 >
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                  <span>
-                    <strong>偵測到 {inAppBrowserName} 內建瀏覽器：</strong>
-                    App 內建瀏覽器通常無法穩定開啟麥克風錄音。請點擊右上角或右下角選單，改用{' '}
-                    <strong>Chrome（Android）</strong> 或 <strong>Safari（iOS）</strong>{' '}
-                    開啟本頁。
-                  </span>
-                </div>
-              )}
-
-              {!inAppBrowserName && isInsecureHttpEnv && (
-                <div
-                  role="alert"
-                  data-testid="insecure-http-warning"
-                  className="mt-2.5 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50/95 px-3 py-2 text-xs text-rose-900"
+                  <span>開始新題目</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="關閉分享題目橫幅"
+                  onClick={() => {
+                    clearShareQueryFromBrowserUrl();
+                    dismissSharedScoreBanner();
+                  }}
+                  className="rounded-md p-1 text-indigo-600/80 transition-colors hover:bg-indigo-100 hover:text-indigo-900"
                 >
-                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
-                  <span>
-                    <strong>非 HTTPS 連線環境：</strong>
-                    行動與桌面瀏覽器僅允許在 HTTPS（或本機 localhost）開啟麥克風，請改以 HTTPS 網址開啟本站。
-                  </span>
-                </div>
-              )}
-
-              {/* 首次啟用輕量耳機提示 */}
-              {showHeadphoneTip && (
-                <div
-                  data-testid="headphone-tip-banner"
-                  className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-amber-200/80 bg-amber-50/90 px-3 py-1.5 text-xs text-amber-900"
-                >
-                  <div className="flex items-center gap-2">
-                    <Headphones className="h-4 w-4 shrink-0 text-amber-600" />
-                    <span>
-                      <strong>小提示：</strong>
-                      建議配戴耳機進行錄音評分，以避免節拍器或伴奏漏音進入麥克風影響音準判定；未戴耳機時可勾選上方「錄音時關閉節拍器聲音」。
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    aria-label="知道了，不再顯示耳機提示"
-                    onClick={handleDismissHeadphoneTip}
-                    className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-bold text-amber-800 transition-colors hover:bg-amber-200/60"
-                  >
-                    知道了
-                  </button>
-                </div>
-              )}
-            </section>
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
           )}
 
-          {/* 2. 評分總覽面板（results 狀態顯示於譜面上方） */}
+          {/* 評分總覽面板（results 狀態顯示於譜面上方） */}
           {isResultsReady && (
             <AssessmentSummaryPanel
               result={assessmentResult}
@@ -1431,7 +1621,10 @@ export function PracticeStudio() {
               onTogglePlayRecording={() => void handleTogglePlayRecording()}
               onTryAgain={handleTryAgainSameScore}
               onNextScore={() => void handleNextScore()}
-              onExitAssessment={handleToggleAssessmentMode}
+              onShareScore={() => void handleShareScore()}
+              onExitAssessment={handleExitAssessmentMode}
+              cloudSyncState={cloudSyncState}
+              isLoggedIn={Boolean(user)}
             />
           )}
 

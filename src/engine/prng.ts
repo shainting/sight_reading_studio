@@ -34,14 +34,25 @@ export function hashStringToSeed(input: string): number {
 }
 
 /**
- * 將使用者輸入的 seed（數字、字串或未定義）正規化為 32-bit 無號整數
+ * 將使用者輸入的 seed（數字、純數字字串、任意文字或未定義）正規化為 32-bit 無號整數
+ * 注意：純非負整數字串（如網址分享參數或複製貼上的數字 Seed）直接解析為對應整數，
+ * 確保 normalizeSeed(123456789) === normalizeSeed('123456789')，跨分頁與分享連結 100% 重現相同樂譜。
  */
 export function normalizeSeed(seed?: number | string): number {
   if (typeof seed === 'number' && Number.isFinite(seed)) {
     return (Math.floor(seed) >>> 0) || 1;
   }
-  if (typeof seed === 'string' && seed.trim().length > 0) {
-    return hashStringToSeed(seed.trim()) || 1;
+  if (typeof seed === 'string') {
+    const trimmed = seed.trim();
+    if (trimmed.length > 0) {
+      if (/^\d+$/.test(trimmed)) {
+        const parsed = Number(trimmed);
+        if (Number.isSafeInteger(parsed) && parsed <= 0xffffffff) {
+          return (parsed >>> 0) || 1;
+        }
+      }
+      return hashStringToSeed(trimmed) || 1;
+    }
   }
   // 若未提供 seed，使用系統時間與隨機數組合成無號 32-bit 整數
   const randomPart = Math.floor(Math.random() * 0xffffffff);

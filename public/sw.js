@@ -63,8 +63,14 @@ function shouldBypassServiceWorker(request, url) {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return true;
   if (url.origin !== self.location.origin) return true;
 
-  // 嚴禁攔截 API 路由
-  if (url.pathname.startsWith('/api/')) return true;
+  // 嚴禁攔截 API、Auth Callback 與個人練習歷程頁面
+  if (
+    url.pathname.startsWith('/api/') ||
+    url.pathname.startsWith('/auth/') ||
+    url.pathname.startsWith('/history')
+  ) {
+    return true;
+  }
 
   // 嚴禁攔截 Web Worker 與 SharedWorker
   if (
